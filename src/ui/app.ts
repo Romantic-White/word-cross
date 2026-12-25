@@ -17,7 +17,7 @@ import {
 import { sound } from '../audio/sound.ts';
 import { WordbookModal } from './wordbook.ts';
 
-const APP_VERSION = 'v0.1.2';
+const APP_VERSION = 'v0.1.3';
 const DRAG_THRESHOLD_PX = 8;
 
 interface CachedCellRect {
@@ -109,9 +109,9 @@ export class WordCrossApp {
 
           <div class="controls-group">
             <div class="level-nav" aria-label="关卡切换">
-              <button type="button" class="level-step-btn" data-action="prev-level" title="上一关" aria-label="上一关">‹</button>
+              <button type="button" class="level-step-btn" data-action="prev-level" data-tip="上一关" aria-label="上一关">‹</button>
               <span class="level-pill" data-role="level-label">第 1 关</span>
-              <button type="button" class="level-step-btn" data-action="next-level" title="下一关" aria-label="下一关">›</button>
+              <button type="button" class="level-step-btn" data-action="next-level" data-tip="下一关" aria-label="下一关">›</button>
             </div>
 
             <div class="header-tools-group">
@@ -121,12 +121,12 @@ export class WordCrossApp {
                 <button type="button" class="font-btn" data-font="xlarge">特大<span class="font-btn-extra">字</span></button>
               </div>
 
-              <button type="button" class="header-action-btn wordbook-btn" data-action="open-wordbook">
+              <button type="button" class="header-action-btn wordbook-btn" data-action="open-wordbook" data-tip="查阅已掌握的成语与诗词">
                 <span>词韵簿</span>
                 <span class="wordbook-count" data-role="wordbook-count">0</span>
               </button>
 
-              <button type="button" class="header-action-btn mute-btn" data-action="toggle-mute" aria-label="切换音效">
+              <button type="button" class="header-action-btn mute-btn" data-action="toggle-mute" data-tip="开启或关闭古筝音效" aria-label="切换音效">
                 <span class="mute-icon" data-role="mute-icon" aria-hidden="true">♪</span>
                 <span class="mute-text" data-role="mute-label">音效</span>
               </button>
@@ -185,7 +185,7 @@ export class WordCrossApp {
       <div class="modal-card win-modal-card">
         <div class="modal-header">
           <h2 class="modal-title">本关圆满</h2>
-          <button type="button" class="modal-close-btn" data-action="close-win" aria-label="关闭">×</button>
+          <button type="button" class="modal-close-btn" data-action="close-win" data-tip="关闭" aria-label="关闭">×</button>
         </div>
         <div class="modal-body" data-role="win-body"></div>
         <div class="modal-footer">

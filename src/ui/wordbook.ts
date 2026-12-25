@@ -21,7 +21,7 @@ export class WordbookModal {
             <span class="seal-emblem" style="width:30px;height:30px;font-size:17px;">簿</span>
             词韵簿
           </h2>
-          <button type="button" class="modal-close-btn" data-action="close" aria-label="关闭词韵簿">×</button>
+          <button type="button" class="modal-close-btn" data-action="close" data-tip="关闭词韵簿" aria-label="关闭词韵簿">×</button>
         </div>
         <div class="modal-body">
           <div class="wordbook-toolbar">
