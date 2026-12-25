@@ -1,10 +1,11 @@
 import type { WordEntry, WordPack } from '../../types.ts';
+import { POETRY_PART_2 } from './poetry-part2.ts';
 
 /**
- * 诗词名句词库：精选 130+ 首家喻户晓、100% 规范准确的唐诗宋词五言/七言名句。
+ * 诗词名句词库：精选 740+ 句家喻户晓、100% 规范准确的诗词名句。
  * 所有词条纯中文无标点，附作者、篇名与简明赏析。
  */
-export const POETRY_ENTRIES: readonly WordEntry[] = [
+const POETRY_PART_1: readonly WordEntry[] = [
   // 五言绝句・名句（高连通经典诗句）
   { text: '床前明月光', meaning: '明亮的月光洒在床前，静夜思乡的千古起笔。', origin: '李白《静夜思》', tag: '唐诗' },
   { text: '疑是地上霜', meaning: '皎洁月色如寒霜铺地，烘托孤清思乡意境。', origin: '李白《静夜思》', tag: '唐诗' },
@@ -165,11 +166,13 @@ export const POETRY_ENTRIES: readonly WordEntry[] = [
   { text: '任尔东西南北风', meaning: '任凭东南西北各方狂风吹袭，始终巍然不动。', origin: '郑燮《竹石》', tag: '清诗' },
 ];
 
+export const POETRY_ENTRIES: readonly WordEntry[] = [...POETRY_PART_1, ...POETRY_PART_2];
+
 export const POETRY_PACK: WordPack = {
   id: 'poetry',
   name: '诗词名句',
   shortName: '诗词',
-  description: '甄选百余句脍炙人口的唐诗宋词五七言名句，品茗对句，回味雅韵。',
+  description: '甄选七百余句脍炙人口的诗词传世名句，涵盖唐诗宋词、诗经楚辞与汉魏乐府，品茗对句，回味雅韵。',
   unitLabel: '名句',
   entries: POETRY_ENTRIES,
   minWords: 3,
