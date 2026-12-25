@@ -5,7 +5,7 @@ const STORAGE_KEY = 'word-cross:save:v1';
 function createDefaultPackState(): PackProgressState {
   return {
     currentLevel: 1,
-    highestUnlockedLevel: 1,
+    unlockedLevel: 1,
     completedLevels: [],
     activeLevel: 1,
     placements: {},
@@ -43,14 +43,32 @@ export function loadSaveData(): SaveData {
     if (parsed.packs && typeof parsed.packs === 'object') {
       for (const [k, v] of Object.entries(parsed.packs)) {
         if (!v || typeof v !== 'object') continue;
+        const completedLevels = Array.isArray(v.completedLevels)
+          ? Array.from(
+              new Set(
+                v.completedLevels
+                  .map((n) => Math.floor(Number(n)))
+                  .filter((n) => Number.isFinite(n) && n >= 1)
+              )
+            ).sort((a, b) => a - b)
+          : [];
+        const maxClearedLevel =
+          completedLevels.length > 0 ? completedLevels[completedLevels.length - 1] : 0;
+        const unlockedLevel = Math.max(1, maxClearedLevel + 1);
+        const rawCurrent = Math.max(1, Math.floor(Number(v.currentLevel) || 1));
+        const currentLevel = Math.min(rawCurrent, unlockedLevel);
+        const rawActive = Math.max(1, Math.floor(Number(v.activeLevel) || 1));
+        const placements =
+          rawActive === currentLevel && v.placements && typeof v.placements === 'object'
+            ? { ...v.placements }
+            : {};
+
         packs[k] = {
-          currentLevel: Math.max(1, Number(v.currentLevel) || 1),
-          highestUnlockedLevel: Math.max(1, Number(v.highestUnlockedLevel) || 1),
-          completedLevels: Array.isArray(v.completedLevels)
-            ? v.completedLevels.filter((n) => typeof n === 'number' && n >= 1)
-            : [],
-          activeLevel: Math.max(1, Number(v.activeLevel) || 1),
-          placements: v.placements && typeof v.placements === 'object' ? { ...v.placements } : {},
+          currentLevel,
+          unlockedLevel,
+          completedLevels,
+          activeLevel: currentLevel,
+          placements,
         };
       }
     }

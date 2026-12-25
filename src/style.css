@@ -277,9 +277,20 @@ button {
   color: var(--ink-primary);
 }
 
+.level-step-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.level-step-wrap.is-disabled {
+  cursor: not-allowed;
+}
+
 .level-step-btn:disabled {
   opacity: 0.35;
   cursor: not-allowed;
+  pointer-events: none;
 }
 
 .level-pill {

@@ -80,7 +80,7 @@ export interface MasteredRecord {
 
 export interface PackProgressState {
   currentLevel: number;
-  highestUnlockedLevel: number;
+  unlockedLevel: number;
   completedLevels: number[];
   /** Active level placements: cellKey -> tileId */
   activeLevel: number;

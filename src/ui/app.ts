@@ -17,7 +17,7 @@ import {
 import { sound } from '../audio/sound.ts';
 import { WordbookModal } from './wordbook.ts';
 
-const APP_VERSION = 'v0.1.3';
+const APP_VERSION = 'v0.1.4';
 const DRAG_THRESHOLD_PX = 8;
 
 interface CachedCellRect {
@@ -111,7 +111,9 @@ export class WordCrossApp {
             <div class="level-nav" aria-label="关卡切换">
               <button type="button" class="level-step-btn" data-action="prev-level" data-tip="上一关" aria-label="上一关">‹</button>
               <span class="level-pill" data-role="level-label">第 1 关</span>
-              <button type="button" class="level-step-btn" data-action="next-level" data-tip="下一关" aria-label="下一关">›</button>
+              <span class="level-step-wrap" data-role="next-level-wrap" data-tip="通关当前关卡解锁下一关">
+                <button type="button" class="level-step-btn" data-action="next-level" data-tip="通关当前关卡解锁下一关" aria-label="通关当前关卡解锁下一关">›</button>
+              </span>
             </div>
 
             <div class="header-tools-group">
@@ -566,12 +568,14 @@ export class WordCrossApp {
   }
 
   private goToLevel(targetLevel: number): void {
-    if (targetLevel < 1) return;
     const progress = getPackProgress(this.save, this.save.activePackId);
-    progress.currentLevel = targetLevel;
-    if (targetLevel > progress.highestUnlockedLevel) {
-      progress.highestUnlockedLevel = targetLevel;
+    if (targetLevel < 1 || targetLevel > progress.unlockedLevel) {
+      if (targetLevel > progress.unlockedLevel) {
+        this.showToast('通关当前关卡解锁下一关');
+      }
+      return;
     }
+    progress.currentLevel = targetLevel;
     persistSaveData(this.save);
     this.closeWinModal();
     this.loadCurrentLevel();
@@ -597,7 +601,11 @@ export class WordCrossApp {
 
     const pack = getWordPack(this.save.activePackId);
     const progress = getPackProgress(this.save, pack.id);
-    const level = Math.max(1, progress.currentLevel);
+    const level = Math.max(1, Math.min(progress.currentLevel, progress.unlockedLevel));
+    if (progress.currentLevel !== level) {
+      progress.currentLevel = level;
+      persistSaveData(this.save);
+    }
     this.puzzle = generatePuzzle(pack, level);
 
     const validTileIds = new Set(this.puzzle.candidates.map((t) => t.tileId));
@@ -906,8 +914,8 @@ export class WordCrossApp {
     if (!progress.completedLevels.includes(this.puzzle.level)) {
       progress.completedLevels.push(this.puzzle.level);
     }
-    if (this.puzzle.level + 1 > progress.highestUnlockedLevel) {
-      progress.highestUnlockedLevel = this.puzzle.level + 1;
+    if (this.puzzle.level >= progress.unlockedLevel) {
+      progress.unlockedLevel = this.puzzle.level + 1;
     }
     persistSaveData(this.save);
 
@@ -1150,10 +1158,23 @@ export class WordCrossApp {
       btn.setAttribute('aria-selected', String(active));
     });
 
+    const progress = getPackProgress(this.save, this.puzzle.packId);
     const lvLabel = this.root.querySelector<HTMLElement>('[data-role="level-label"]')!;
     lvLabel.textContent = `第 ${this.puzzle.level} 关`;
     const prevBtn = this.root.querySelector<HTMLButtonElement>('[data-action="prev-level"]')!;
     prevBtn.disabled = this.puzzle.level <= 1;
+
+    const nextBtn = this.root.querySelector<HTMLButtonElement>('[data-action="next-level"]')!;
+    const nextWrap = this.root.querySelector<HTMLElement>('[data-role="next-level-wrap"]');
+    const nextLocked = this.puzzle.level >= progress.unlockedLevel;
+    const nextTip = nextLocked ? '通关当前关卡解锁下一关' : '下一关';
+    nextBtn.disabled = nextLocked;
+    nextBtn.dataset.tip = nextTip;
+    nextBtn.setAttribute('aria-label', nextTip);
+    if (nextWrap) {
+      nextWrap.dataset.tip = nextTip;
+      nextWrap.classList.toggle('is-disabled', nextLocked);
+    }
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-font]').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.font === this.save.fontSize);
