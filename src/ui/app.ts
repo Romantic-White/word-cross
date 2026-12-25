@@ -17,7 +17,7 @@ import {
 import { sound } from '../audio/sound.ts';
 import { WordbookModal } from './wordbook.ts';
 
-const APP_VERSION = 'v0.1.0';
+const APP_VERSION = 'v0.1.1';
 
 export class WordCrossApp {
   private root: HTMLElement;
@@ -40,6 +40,7 @@ export class WordCrossApp {
 
   private wordbookModal!: WordbookModal;
   private winModalBackdrop!: HTMLDivElement;
+  private levelWordsSheetBackdrop!: HTMLDivElement;
   private toastEl!: HTMLDivElement;
   private toastTimer: number | null = null;
   private winModalTimer: number | null = null;
@@ -88,20 +89,23 @@ export class WordCrossApp {
               <button type="button" class="level-step-btn" data-action="next-level" title="下一关" aria-label="下一关">›</button>
             </div>
 
-            <div class="font-switcher" role="group" aria-label="字号调节">
-              <button type="button" class="font-btn" data-font="normal">标准</button>
-              <button type="button" class="font-btn" data-font="large">大字</button>
-              <button type="button" class="font-btn" data-font="xlarge">特大字</button>
+            <div class="header-tools-group">
+              <div class="font-switcher" role="group" aria-label="字号调节">
+                <button type="button" class="font-btn" data-font="normal">标准</button>
+                <button type="button" class="font-btn" data-font="large">大字</button>
+                <button type="button" class="font-btn" data-font="xlarge">特大<span class="font-btn-extra">字</span></button>
+              </div>
+
+              <button type="button" class="header-action-btn wordbook-btn" data-action="open-wordbook">
+                <span>词韵簿</span>
+                <span class="wordbook-count" data-role="wordbook-count">0</span>
+              </button>
+
+              <button type="button" class="header-action-btn mute-btn" data-action="toggle-mute" aria-label="切换音效">
+                <span class="mute-icon" data-role="mute-icon" aria-hidden="true">♪</span>
+                <span class="mute-text" data-role="mute-label">音效</span>
+              </button>
             </div>
-
-            <button type="button" class="header-action-btn" data-action="open-wordbook">
-              <span>词韵簿</span>
-              <span class="wordbook-count" data-role="wordbook-count">0</span>
-            </button>
-
-            <button type="button" class="header-action-btn" data-action="toggle-mute" aria-label="切换音效">
-              <span data-role="mute-label">音效开</span>
-            </button>
           </div>
         </div>
       </header>
@@ -115,7 +119,7 @@ export class WordCrossApp {
         </section>
 
         <aside class="panel-column" aria-label="题字与助学工具">
-          <section class="panel-card">
+          <section class="panel-card candidate-card">
             <div class="panel-card-head">
               <h2 class="panel-card-title">候选题字</h2>
               <span class="panel-card-meta" data-role="remaining-meta">余 0 字</span>
@@ -123,8 +127,8 @@ export class WordCrossApp {
             <div class="candidate-grid" data-role="candidate-grid"></div>
           </section>
 
-          <section class="panel-card">
-            <div class="panel-card-head">
+          <section class="panel-card tools-card">
+            <div class="panel-card-head desktop-only-head">
               <h2 class="panel-card-title">助学工具</h2>
               <span class="panel-card-meta">全程免费</span>
             </div>
@@ -139,11 +143,18 @@ export class WordCrossApp {
               </button>
               <button type="button" class="tool-btn is-warn" data-action="clear-wrong">
                 <span class="tool-icon" aria-hidden="true">⌫</span>
-                <span>清除错字</span>
+                <span class="tool-label-full">清除错字</span>
+                <span class="tool-label-short">清错字</span>
+              </button>
+              <button type="button" class="tool-btn mobile-sheet-trigger" data-action="open-level-words">
+                <span class="tool-icon" aria-hidden="true">▤</span>
+                <span>本关词解</span>
+                <span class="mobile-words-badge" data-role="mobile-words-badge">0/0</span>
               </button>
               <button type="button" class="tool-btn" data-action="reset-level">
                 <span class="tool-icon" aria-hidden="true">↺</span>
-                <span>重置本关</span>
+                <span class="tool-label-full">重置本关</span>
+                <span class="tool-label-short">重玩</span>
               </button>
             </div>
           </section>
@@ -161,6 +172,28 @@ export class WordCrossApp {
 
     // Modals & Toast
     this.wordbookModal = new WordbookModal(this.root, () => this.save);
+
+    this.levelWordsSheetBackdrop = document.createElement('div');
+    this.levelWordsSheetBackdrop.className = 'modal-backdrop sheet-backdrop';
+    this.levelWordsSheetBackdrop.setAttribute('role', 'dialog');
+    this.levelWordsSheetBackdrop.setAttribute('aria-modal', 'true');
+    this.levelWordsSheetBackdrop.setAttribute('aria-label', '本关词解');
+    this.levelWordsSheetBackdrop.innerHTML = `
+      <div class="modal-card sheet-card">
+        <div class="modal-header">
+          <h2 class="modal-title">
+            <span class="seal-emblem" style="width:28px;height:28px;font-size:15px;">解</span>
+            本关词解
+            <span class="sheet-progress-pill" data-role="sheet-solved-meta">0 / 0</span>
+          </h2>
+          <button type="button" class="modal-close-btn" data-action="close-level-words" aria-label="关闭本关词解">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="level-words-list" data-role="sheet-level-words-list"></div>
+        </div>
+      </div>
+    `;
+    this.root.appendChild(this.levelWordsSheetBackdrop);
 
     this.winModalBackdrop = document.createElement('div');
     this.winModalBackdrop.className = 'modal-backdrop';
@@ -235,13 +268,24 @@ export class WordCrossApp {
       }
     });
 
+    this.levelWordsSheetBackdrop.addEventListener('click', (e) => {
+      if (e.target === this.levelWordsSheetBackdrop) {
+        this.closeLevelWordsSheet();
+      }
+    });
+
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         if (this.wordbookModal.isOpen()) this.wordbookModal.close();
         if (this.winModalBackdrop.classList.contains('is-open')) this.closeWinModal();
+        if (this.levelWordsSheetBackdrop.classList.contains('is-open')) this.closeLevelWordsSheet();
         return;
       }
-      if (this.wordbookModal.isOpen() || this.winModalBackdrop.classList.contains('is-open')) {
+      if (
+        this.wordbookModal.isOpen() ||
+        this.winModalBackdrop.classList.contains('is-open') ||
+        this.levelWordsSheetBackdrop.classList.contains('is-open')
+      ) {
         return;
       }
       if (e.key === 'Backspace' && this.selectedKey) {
@@ -254,6 +298,14 @@ export class WordCrossApp {
         }
       }
     });
+
+    const boardFrame = this.root.querySelector<HTMLDivElement>('[data-role="board-frame"]');
+    if (boardFrame && typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => {
+        this.updateBoardCellSize();
+      });
+      ro.observe(boardFrame);
+    }
 
     window.addEventListener('resize', () => {
       this.updateBoardCellSize();
@@ -269,7 +321,14 @@ export class WordCrossApp {
         this.goToLevel(this.puzzle.level + 1);
         break;
       case 'open-wordbook':
+        this.closeLevelWordsSheet();
         this.wordbookModal.open();
+        break;
+      case 'open-level-words':
+        this.openLevelWordsSheet();
+        break;
+      case 'close-level-words':
+        this.closeLevelWordsSheet();
         break;
       case 'toggle-mute':
         this.save.muted = !this.save.muted;
@@ -601,9 +660,12 @@ export class WordCrossApp {
     const word = this.puzzle.words.find((w) => w.id === wordId);
     if (!word) return;
 
+    const wasSheetOpen = this.levelWordsSheetBackdrop.classList.contains('is-open');
+
     if (this.completedWordIds.has(word.id)) {
       this.featuredWord = word;
       sound.playSelect();
+      if (wasSheetOpen) this.closeLevelWordsSheet();
       this.renderAll();
       return;
     }
@@ -616,6 +678,7 @@ export class WordCrossApp {
       this.activeDir = word.dir;
       this.featuredWord = null;
       sound.playSelect();
+      if (wasSheetOpen) this.closeLevelWordsSheet();
       this.renderAll();
     }
   }
@@ -845,7 +908,6 @@ export class WordCrossApp {
     this.advanceSelection(keys[keys.length - 1], word);
     this.saveCurrentPlacements();
     this.renderAll();
-    this.showToast(`已揭示「${word.entry.text}」`);
   }
 
   private useClearWrong(): void {
@@ -939,6 +1001,15 @@ export class WordCrossApp {
     this.winModalBackdrop.classList.remove('is-open');
   }
 
+  private openLevelWordsSheet(): void {
+    this.renderLevelWordsList();
+    this.levelWordsSheetBackdrop.classList.add('is-open');
+  }
+
+  private closeLevelWordsSheet(): void {
+    this.levelWordsSheetBackdrop.classList.remove('is-open');
+  }
+
   /* ==================== 渲染方法 ==================== */
 
   private renderAll(): void {
@@ -976,8 +1047,10 @@ export class WordCrossApp {
     // Mute toggle
     const muteBtn = this.root.querySelector<HTMLButtonElement>('[data-action="toggle-mute"]')!;
     const muteLabel = this.root.querySelector<HTMLElement>('[data-role="mute-label"]')!;
+    const muteIcon = this.root.querySelector<HTMLElement>('[data-role="mute-icon"]');
     muteBtn.classList.toggle('is-muted', this.save.muted);
-    muteLabel.textContent = this.save.muted ? '已静音' : '音效开';
+    muteLabel.textContent = this.save.muted ? '静音' : '音效';
+    if (muteIcon) muteIcon.textContent = this.save.muted ? '✕' : '♪';
   }
 
   private renderMeaningRibbon(): void {
@@ -1021,9 +1094,14 @@ export class WordCrossApp {
       ).length;
       const isIntersection =
         this.selectedKey !== null && this.puzzle.cells[this.selectedKey].wordIds.length > 1;
-      const tip = isIntersection
-        ? '当前为交汇格，再次点击此格可切换横/纵方向；点击右侧「候选题字」即可填入并自动跳下一格。'
-        : '点击右侧「候选题字」填入当前选中格，填后自动跳至下一空格；错字轻点即可退回。';
+      const isMobileLayout = window.innerWidth <= 860 || (window.innerWidth <= 1024 && window.innerHeight > window.innerWidth);
+      const tip = isMobileLayout
+        ? isIntersection
+          ? '交汇格再点可换方向 · 点下方题字自动跳下一格'
+          : '点选下方「候选题字」填入 · 错字轻点即可退回'
+        : isIntersection
+          ? '当前为交汇格，再次点击此格可切换横/纵方向；点击右侧「候选题字」即可填入并自动跳下一格。'
+          : '点击右侧「候选题字」填入当前选中格，填后自动跳至下一空格；错字轻点即可退回。';
 
       ribbon.innerHTML = `
         <div class="meaning-ribbon-main">
@@ -1118,17 +1196,39 @@ export class WordCrossApp {
     const gridEl = this.root.querySelector<HTMLDivElement>('[data-role="board-grid"]');
     if (!frame || !gridEl || !this.puzzle) return;
 
-    const frameRect = frame.getBoundingClientRect();
-    const availW = Math.max(240, frameRect.width - 36);
-    const availH = Math.max(240, Math.min(frameRect.height - 36, window.innerHeight - 210));
+    const styles = window.getComputedStyle(frame);
+    const padX = (parseFloat(styles.paddingLeft) || 12) + (parseFloat(styles.paddingRight) || 12);
+    const padY = (parseFloat(styles.paddingTop) || 12) + (parseFloat(styles.paddingBottom) || 12);
 
-    const gap = this.puzzle.cols >= 9 || this.puzzle.rows >= 9 ? 4 : 6;
+    const availW = Math.max(180, frame.clientWidth - padX - 4);
+    const availH = Math.max(160, frame.clientHeight - padY - 4);
+
+    const isCompactViewport = window.innerWidth <= 860 || window.innerHeight <= 700;
+    const maxDim = Math.max(this.puzzle.cols, this.puzzle.rows);
+    const gap = isCompactViewport
+      ? maxDim >= 8
+        ? 3
+        : 4
+      : maxDim >= 9
+        ? 4
+        : 6;
+
     const maxByW = Math.floor((availW - gap * (this.puzzle.cols - 1)) / this.puzzle.cols);
     const maxByH = Math.floor((availH - gap * (this.puzzle.rows - 1)) / this.puzzle.rows);
 
-    const scaleCap =
-      this.save.fontSize === 'xlarge' ? 84 : this.save.fontSize === 'large' ? 76 : 68;
-    const cellSize = Math.max(36, Math.min(scaleCap, maxByW, maxByH));
+    const scaleCap = isCompactViewport
+      ? this.save.fontSize === 'xlarge'
+        ? 72
+        : this.save.fontSize === 'large'
+          ? 66
+          : 60
+      : this.save.fontSize === 'xlarge'
+        ? 84
+        : this.save.fontSize === 'large'
+          ? 76
+          : 68;
+
+    const cellSize = Math.max(24, Math.min(scaleCap, maxByW, maxByH));
 
     gridEl.style.setProperty('--cell-size', `${cellSize}px`);
     gridEl.style.setProperty('--cell-gap', `${gap}px`);
@@ -1170,8 +1270,17 @@ export class WordCrossApp {
 
   private renderLevelWordsList(): void {
     const listEl = this.root.querySelector<HTMLDivElement>('[data-role="level-words-list"]')!;
+    const sheetListEl = this.levelWordsSheetBackdrop.querySelector<HTMLDivElement>('[data-role="sheet-level-words-list"]')!;
     const metaEl = this.root.querySelector<HTMLElement>('[data-role="solved-words-meta"]')!;
-    metaEl.textContent = `${this.completedWordIds.size} / ${this.puzzle.words.length}`;
+    const sheetMetaEl = this.levelWordsSheetBackdrop.querySelector<HTMLElement>('[data-role="sheet-solved-meta"]')!;
+    const mobileBadgeEl = this.root.querySelector<HTMLElement>('[data-role="mobile-words-badge"]');
+
+    const summary = `${this.completedWordIds.size} / ${this.puzzle.words.length}`;
+    metaEl.textContent = summary;
+    sheetMetaEl.textContent = summary;
+    if (mobileBadgeEl) {
+      mobileBadgeEl.textContent = `${this.completedWordIds.size}/${this.puzzle.words.length}`;
+    }
 
     const activeWord = this.getActiveWord();
 
@@ -1182,7 +1291,7 @@ export class WordCrossApp {
       return sa - sb;
     });
 
-    listEl.innerHTML = sorted
+    const html = sorted
       .map((w) => {
         const solved = this.completedWordIds.has(w.id);
         const isActive = activeWord?.id === w.id;
@@ -1222,6 +1331,9 @@ export class WordCrossApp {
         `;
       })
       .join('');
+
+    listEl.innerHTML = html;
+    sheetListEl.innerHTML = html;
   }
 }
 

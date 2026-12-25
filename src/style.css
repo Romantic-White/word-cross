@@ -107,6 +107,8 @@ input {
 
 button {
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 
 #app {
@@ -233,6 +235,17 @@ button {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.header-tools-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mute-icon {
+  font-size: 14px;
+  line-height: 1;
 }
 
 .level-nav {
@@ -798,6 +811,35 @@ button {
   line-height: 1;
 }
 
+.tool-label-short {
+  display: none;
+}
+
+.mobile-sheet-trigger {
+  display: none;
+}
+
+.mobile-words-badge {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--jade);
+  background: var(--jade-soft);
+  border-radius: 999px;
+  padding: 0 5px;
+  line-height: 1.35;
+}
+
+.sheet-progress-pill {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--jade);
+  background: var(--jade-soft);
+  border: 1px solid var(--jade-border);
+  border-radius: 999px;
+  padding: 2px 9px;
+}
+
 /* 本关词解列表 */
 .level-words-card {
   flex: 1 1 0;
@@ -871,15 +913,15 @@ button {
   line-height: 1.45;
 }
 
-/* 轻提示 Toast */
+/* 轻提示 Toast（桌面置于顶栏中央空隙，永不遮挡棋盘与词解条） */
 .toast {
   position: fixed;
-  bottom: 24px;
+  top: 12px;
   left: 50%;
-  transform: translateX(-50%) translateY(16px);
+  transform: translateX(-50%) translateY(-10px);
   background: rgba(34, 29, 24, 0.92);
   color: #faf5ea;
-  padding: 10px 20px;
+  padding: 7px 16px;
   border-radius: 999px;
   font-size: var(--ui-text-sm);
   font-weight: 600;
@@ -888,6 +930,10 @@ button {
   pointer-events: none;
   transition: opacity 0.2s ease, transform 0.2s ease;
   z-index: 60;
+  max-width: calc(100vw - 32px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .toast.is-visible {
@@ -1161,52 +1207,497 @@ button {
   background: var(--paper-bg);
 }
 
-@media (min-width: 981px) {
+@media (min-width: 861px) {
   .workspace {
     height: calc(100vh - 64px);
     max-height: 860px;
   }
 }
 
-/* ==================== 响应式布局 ==================== */
-@media (max-width: 980px) {
-  .workspace {
-    flex-direction: column;
-    padding: 12px 14px 20px;
+/* ==================== 手机竖屏单屏零滚动适配 ==================== */
+@media (max-width: 860px), (orientation: portrait) and (max-width: 1024px) {
+  html,
+  body {
+    height: 100dvh;
+    overflow: hidden;
+    overscroll-behavior: none;
   }
 
-  .panel-column {
-    width: 100%;
+  #app {
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
   }
 
-  .board-frame {
-    min-height: 360px;
-  }
-
-  .level-words-card {
-    max-height: 240px;
-  }
-}
-
-@media (max-width: 600px) {
   .topbar {
-    padding: 8px 12px;
+    padding: calc(6px + env(safe-area-inset-top)) 10px 6px;
+    position: relative;
+    flex-shrink: 0;
   }
 
-  .meaning-ribbon {
+  .topbar-inner {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'brand tools'
+      'packs level';
+    gap: 5px 6px;
+    align-items: center;
+  }
+
+  .brand-group,
+  .controls-group {
+    display: contents;
+  }
+
+  .brand-lockup {
+    grid-area: brand;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .seal-emblem {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    font-size: 16px;
+  }
+
+  .brand-titles {
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .brand-name {
+    font-size: 17px;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+  }
+
+  .version-badge {
+    font-size: 10px;
+    padding: 0 5px;
+  }
+
+  .header-tools-group {
+    grid-area: tools;
+    gap: 4px;
+    justify-self: end;
+  }
+
+  .font-switcher {
+    padding: 2px;
+    border-radius: 8px;
+    gap: 1px;
+  }
+
+  .font-btn {
+    font-size: 11.5px;
+    padding: 4px 6px;
+    border-radius: 6px;
+  }
+
+  .font-btn-extra {
+    display: none;
+  }
+
+  .header-action-btn {
+    padding: 4px 7px;
+    border-radius: 8px;
+    font-size: 12px;
+    gap: 4px;
+  }
+
+  .wordbook-count {
+    min-width: 18px;
+    height: 17px;
+    font-size: 11px;
+    padding: 0 4px;
+  }
+
+  .mute-btn {
+    padding: 4px 8px;
+  }
+
+  .mute-text {
+    display: none;
+  }
+
+  .pack-tabs {
+    grid-area: packs;
+    justify-self: start;
+    padding: 2px;
+    border-radius: 8px;
+    gap: 2px;
+  }
+
+  .pack-tab {
+    font-size: 12.5px;
+    padding: 4px 8px;
+    border-radius: 6px;
+  }
+
+  .level-nav {
+    grid-area: level;
+    justify-self: end;
+    border-radius: 8px;
+    padding: 1px;
+    gap: 0;
+  }
+
+  .level-step-btn {
+    width: 26px;
+    height: 26px;
+    font-size: 16px;
+  }
+
+  .level-pill {
+    padding: 0 6px;
+    font-size: 12.5px;
+  }
+
+  /* 单屏垂直主工作区 */
+  .workspace {
+    flex: 1 1 0;
+    min-height: 0;
     flex-direction: column;
-    align-items: flex-start;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    gap: 6px;
+    overflow: hidden;
+  }
+
+  .stage-column {
+    flex: 1 1 0;
+    min-height: 0;
+    gap: 6px;
+  }
+
+  /* 顶部紧凑提示/词义条 */
+  .meaning-ribbon {
+    min-height: 0;
+    padding: 7px 11px;
+    border-radius: 11px;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .meaning-word {
+    font-size: calc(var(--meaning-title) - 3px);
+  }
+
+  .meaning-origin {
+    font-size: 12px;
+  }
+
+  .meaning-badge {
+    font-size: 11px;
+    padding: 0 6px;
+  }
+
+  .meaning-desc {
+    margin-top: 2px;
+    font-size: calc(var(--meaning-body) - 2px);
+    line-height: 1.35;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .prompt-title {
+    font-size: calc(var(--ui-text) - 1.5px);
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .prompt-pill {
+    font-size: 11.5px;
+    padding: 1px 6px;
+  }
+
+  .prompt-sub {
+    margin-top: 2px;
+    font-size: 12px;
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .progress-chip {
-    border-left: none;
-    border-top: 1px solid var(--paper-border);
-    padding-left: 0;
-    padding-top: 8px;
+    padding-left: 8px;
+  }
+
+  .progress-chip-num {
+    font-size: 17px;
+  }
+
+  .progress-chip-label {
+    font-size: 10.5px;
+  }
+
+  /* 中央自适应棋盘框 */
+  .board-frame {
+    flex: 1 1 0;
+    min-height: 0;
+    padding: 10px;
+    border-radius: 13px;
+    touch-action: manipulation;
+  }
+
+  .board-frame::before {
+    inset: 5px;
+    border-radius: 9px;
+  }
+
+  .grid-cell {
+    border-radius: 6px;
+    box-shadow: 0 1px 3px rgba(45, 32, 18, 0.06);
+  }
+
+  .grid-cell.is-selected {
+    border-width: 2px;
+    box-shadow: 0 0 0 3px var(--seal-red-ring), 0 3px 8px rgba(184, 59, 42, 0.16);
+    transform: scale(1.02);
+  }
+
+  .cell-dir-badge {
+    font-size: 10px;
+    top: 1px;
+    right: 2px;
+  }
+
+  /* 底部拇指区固定停靠栏 */
+  .panel-column {
     width: 100%;
-    text-align: left;
+    flex-shrink: 0;
+    gap: 6px;
+  }
+
+  .candidate-card {
+    padding: 8px 10px;
+    border-radius: 12px;
+  }
+
+  .candidate-card .panel-card-head {
+    margin-bottom: 6px;
+  }
+
+  .candidate-card .panel-card-title {
+    font-size: 13.5px;
+  }
+
+  .candidate-card .panel-card-meta {
+    font-size: 12px;
+  }
+
+  .candidate-grid {
+    gap: 6px;
+    max-height: 126px;
+    overflow-y: auto;
+    padding: 1px 1px 4px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .candidate-tile {
+    width: 48px;
+    height: 48px;
+    font-size: 25px;
+    border-radius: 9px;
+  }
+
+  html[data-font-scale='normal'] .candidate-tile {
+    width: 44px;
+    height: 44px;
+    font-size: 22px;
+  }
+
+  html[data-font-scale='large'] .candidate-tile {
+    width: 48px;
+    height: 48px;
+    font-size: 26px;
+  }
+
+  html[data-font-scale='xlarge'] .candidate-tile {
+    width: 52px;
+    height: 52px;
+    font-size: 29px;
+  }
+
+  /* 底部单行 5 键工具栏 */
+  .tools-card {
+    padding: 6px 8px;
+    border-radius: 12px;
+  }
+
+  .desktop-only-head {
+    display: none;
+  }
+
+  .tools-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .tool-btn {
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 2px;
+    min-height: 46px;
+    border-radius: 9px;
+    font-size: 11.5px;
+    line-height: 1.15;
+    position: relative;
+  }
+
+  html[data-font-scale='xlarge'] .tool-btn {
+    font-size: 12px;
+  }
+
+  .tool-icon {
+    font-size: 14px;
+  }
+
+  .tool-label-full {
+    display: none;
+  }
+
+  .tool-label-short {
+    display: inline;
+  }
+
+  .mobile-sheet-trigger {
     display: flex;
-    align-items: baseline;
+    background: #eef7f2;
+    border-color: var(--jade-border);
+    color: var(--jade);
+  }
+
+  .mobile-words-badge {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    font-size: 9px;
+    padding: 0 3.5px;
+    line-height: 1.3;
+  }
+
+  /* 手机端隐藏常驻右侧列表，改由底部「本关词解」抽屉查看 */
+  .level-words-card {
+    display: none;
+  }
+
+  .toast {
+    top: calc(82px + env(safe-area-inset-top));
+    padding: 6px 14px;
+    font-size: 13px;
+  }
+
+  /* 移动端底部抽屉/弹窗适配 */
+  .modal-backdrop {
+    padding: 12px 10px calc(10px + env(safe-area-inset-bottom));
+    align-items: flex-end;
+  }
+
+  .modal-card {
+    max-height: 82dvh;
+    border-radius: 16px;
+  }
+
+  .modal-header {
+    padding: 12px 14px;
+  }
+
+  .modal-title {
+    font-size: 19px;
+  }
+
+  .modal-body {
+    padding: 12px 14px 16px;
+  }
+
+  .modal-footer {
+    padding: 10px 14px;
+  }
+
+  .wordbook-toolbar {
     gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .wordbook-search {
+    min-width: 100%;
+    padding: 8px 12px;
+    font-size: 15px;
+  }
+
+  .wordbook-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 375px 及更窄屏幕微调：隐藏顶栏版本号，确保第一行零挤压 */
+@media (max-width: 400px) {
+  .version-badge {
+    display: none;
+  }
+
+  .pack-tab {
+    font-size: 12px;
+    padding: 4px 7px;
+  }
+
+  .wordbook-btn {
+    padding: 4px 6px;
+  }
+}
+
+/* 矮屏手机（如 375×667 iPhone SE）压缩底部候选区最大高度，给中央棋盘留足空间 */
+@media (max-width: 860px) and (max-height: 700px) {
+  .meaning-ribbon {
+    padding: 5px 10px;
+  }
+
+  .meaning-desc {
+    -webkit-line-clamp: 1;
+  }
+
+  .board-frame {
+    padding: 7px;
+  }
+
+  .candidate-card {
+    padding: 6px 8px;
+  }
+
+  .candidate-card .panel-card-head {
+    margin-bottom: 4px;
+  }
+
+  .candidate-grid {
+    gap: 5px;
+    max-height: 108px;
+  }
+
+  html[data-font-scale='normal'] .candidate-tile,
+  html[data-font-scale='large'] .candidate-tile {
+    width: 42px;
+    height: 42px;
+    font-size: 22px;
+  }
+
+  html[data-font-scale='xlarge'] .candidate-tile {
+    width: 45px;
+    height: 45px;
+    font-size: 24px;
+  }
+
+  .tools-card {
+    padding: 5px 6px;
+  }
+
+  .tool-btn {
+    min-height: 42px;
+    padding: 4px 2px;
   }
 }
