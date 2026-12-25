@@ -1571,6 +1571,250 @@ button {
   max-width: 400px;
 }
 
+/* ==================== 存档管理弹窗（宣纸墨韵 + 手机优先） ==================== */
+.save-modal-card {
+  max-width: 600px;
+}
+
+.save-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.save-section {
+  background: var(--paper-card);
+  border: 1px solid var(--paper-border);
+  border-radius: 13px;
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.save-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.save-section-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: calc(var(--ui-text) + 2px);
+  font-weight: 700;
+  color: var(--ink-primary);
+  letter-spacing: 0.04em;
+}
+
+.save-mini-btn {
+  border: 1px solid var(--paper-border-strong);
+  background: var(--paper-bg-warm);
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  border-radius: 8px;
+  padding: 4px 10px;
+}
+
+.save-mini-btn:hover {
+  border-color: var(--seal-red);
+  color: var(--seal-red);
+}
+
+.save-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.save-stat-cell {
+  background: var(--paper-bg-warm);
+  border: 1px solid var(--paper-border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: center;
+}
+
+.save-stat-label {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.save-stat-value {
+  font-family: var(--font-serif);
+  font-size: calc(var(--ui-text) + 1px);
+  font-weight: 700;
+  color: var(--ink-primary);
+  line-height: 1.25;
+}
+
+.save-stat-value.is-seal {
+  color: var(--seal-red);
+}
+
+.save-btn-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.save-action-btn {
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 12px;
+  text-align: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.save-action-btn.is-accent {
+  background: #fdf4e3;
+  border-color: var(--gold-border);
+  color: #82530d;
+}
+
+.save-action-btn.is-accent:hover {
+  background: #faebd0;
+}
+
+.save-code-box,
+.save-import-input {
+  width: 100%;
+  border-radius: 10px;
+  border: 1.5px solid var(--paper-border-strong);
+  background: var(--paper-bg-warm);
+  color: var(--ink-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.45;
+  padding: 9px 11px;
+  resize: vertical;
+  word-break: break-all;
+  outline: none;
+}
+
+.save-import-input {
+  background: #fffefb;
+}
+
+.save-code-box:focus,
+.save-import-input:focus {
+  border-color: var(--seal-red);
+  box-shadow: 0 0 0 3px var(--seal-red-ring);
+}
+
+.save-file-dropzone {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 10px 14px;
+  border-radius: 11px;
+  border: 1.5px dashed var(--paper-border-strong);
+  background: var(--paper-bg-warm);
+  color: var(--ink-primary);
+  font-size: var(--ui-text);
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.save-file-dropzone:hover {
+  border-color: var(--seal-red);
+  background: #fdf5e7;
+}
+
+.save-file-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.save-file-icon {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.save-inline-msg {
+  font-size: var(--ui-text-sm);
+  line-height: 1.45;
+  padding: 8px 12px;
+  border-radius: 9px;
+  font-weight: 600;
+}
+
+.save-inline-msg[hidden] {
+  display: none;
+}
+
+.save-inline-msg.is-ok {
+  background: var(--jade-soft);
+  border: 1px solid var(--jade-border);
+  color: var(--jade);
+}
+
+.save-inline-msg.is-error {
+  background: var(--seal-red-soft);
+  border: 1px solid #e4b2aa;
+  color: var(--seal-red-deep);
+}
+
+.save-preview-card {
+  background: linear-gradient(135deg, #fdf6e6 0%, #f5faf6 100%);
+  border: 1.5px solid var(--jade-border);
+  border-radius: 12px;
+  padding: 12px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.save-preview-card[hidden] {
+  display: none;
+}
+
+.save-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.save-preview-badge {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--jade);
+  background: var(--jade-soft);
+  border: 1px solid var(--jade-border);
+  border-radius: 999px;
+  padding: 2px 9px;
+}
+
+.save-preview-time {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  font-weight: 600;
+}
+
+.save-preview-warn {
+  margin: 0;
+  font-size: var(--ui-text-sm);
+  color: var(--seal-red-deep);
+  font-weight: 600;
+}
+
 .confirm-modal-body {
   padding: 18px 22px;
 }
@@ -1793,20 +2037,20 @@ button {
   }
 
   .seal-emblem {
-    width: 26px;
-    height: 26px;
+    width: 24px;
+    height: 24px;
     border-radius: 6px;
-    font-size: 16px;
+    font-size: 15px;
   }
 
   .brand-titles {
-    gap: 5px;
+    gap: 4px;
     min-width: 0;
   }
 
   .brand-name {
-    font-size: 17px;
-    letter-spacing: 0.04em;
+    font-size: 15.5px;
+    letter-spacing: 0.03em;
     white-space: nowrap;
   }
 
@@ -1815,14 +2059,14 @@ button {
   }
 
   .rank-seal-chip {
-    font-size: 11px;
-    padding: 0 5px;
+    font-size: 10.5px;
+    padding: 0 4px;
     border-radius: 4px;
   }
 
   .header-tools-group {
     grid-area: tools;
-    gap: 4px;
+    gap: 3px;
     justify-self: end;
   }
 
@@ -1832,7 +2076,7 @@ button {
 
   .header-action-btn.font-cycle-btn {
     display: inline-flex;
-    padding: 4px 7px;
+    padding: 4px 5px;
   }
 
   .font-cycle-btn.is-active {
@@ -1850,26 +2094,38 @@ button {
   }
 
   .daily-stamp {
-    font-size: 9.5px;
+    font-size: 9px;
     padding: 0 3px;
   }
 
   .header-action-btn {
-    padding: 4px 6px;
+    padding: 4px 5px;
     border-radius: 8px;
     font-size: 11.5px;
     gap: 3px;
   }
 
   .wordbook-count {
-    min-width: 17px;
+    min-width: 16px;
     height: 16px;
-    font-size: 10.5px;
-    padding: 0 4px;
+    font-size: 10px;
+    padding: 0 3px;
   }
 
   .mute-btn {
-    padding: 4px 7px;
+    padding: 4px 6px;
+  }
+
+  .save-overview-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .save-btn-row {
+    grid-template-columns: 1fr;
+  }
+
+  .save-section {
+    padding: 11px 12px;
   }
 
   .mute-text {

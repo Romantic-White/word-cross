@@ -33,6 +33,7 @@ import {
 } from '../storage/save.ts';
 import { sound } from '../audio/sound.ts';
 import { WordbookModal } from './wordbook.ts';
+import { SaveManagerModal } from './saveModal.ts';
 
 const APP_VERSION = 'v0.1.0';
 const DRAG_THRESHOLD_PX = 8;
@@ -96,6 +97,7 @@ export class WordCrossApp {
   private justCompletedCellDelays = new Map<string, number>();
 
   private wordbookModal!: WordbookModal;
+  private saveModal!: SaveManagerModal;
   private winModalBackdrop!: HTMLDivElement;
   private resetModalBackdrop!: HTMLDivElement;
   private toastEl!: HTMLDivElement;
@@ -183,6 +185,10 @@ export class WordCrossApp {
                 <span class="wordbook-count" data-role="wordbook-count">0</span>
               </button>
 
+              <button type="button" class="header-action-btn save-btn" data-action="open-save" data-tip="存档管理：复制存档码或导入导出本地进度">
+                <span>存档</span>
+              </button>
+
               <button type="button" class="header-action-btn mute-btn" data-action="toggle-mute" data-tip="开启或关闭古筝音效" aria-label="切换音效">
                 <span class="mute-icon" data-role="mute-icon" aria-hidden="true">♪</span>
                 <span class="mute-text" data-role="mute-label">音效</span>
@@ -234,6 +240,12 @@ export class WordCrossApp {
 
     // Modals & Toast
     this.wordbookModal = new WordbookModal(this.root, () => this.save);
+    this.saveModal = new SaveManagerModal(
+      this.root,
+      () => this.save,
+      (nextSave) => this.handleSaveImported(nextSave),
+      (msg) => this.showToast(msg)
+    );
 
     this.winModalBackdrop = document.createElement('div');
     this.winModalBackdrop.className = 'modal-backdrop';
@@ -403,12 +415,14 @@ export class WordCrossApp {
 
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
+        if (this.saveModal.isOpen()) this.saveModal.close();
         if (this.resetModalBackdrop.classList.contains('is-open')) this.closeResetModal();
         if (this.wordbookModal.isOpen()) this.wordbookModal.close();
         if (this.winModalBackdrop.classList.contains('is-open')) this.closeWinModal();
         return;
       }
       if (
+        this.saveModal.isOpen() ||
         this.wordbookModal.isOpen() ||
         this.winModalBackdrop.classList.contains('is-open') ||
         this.resetModalBackdrop.classList.contains('is-open')
@@ -642,6 +656,9 @@ export class WordCrossApp {
       case 'open-wordbook':
         this.wordbookModal.open();
         break;
+      case 'open-save':
+        this.saveModal.open();
+        break;
       case 'toggle-mute':
         this.save.muted = !this.save.muted;
         sound.setMuted(this.save.muted);
@@ -684,6 +701,21 @@ export class WordCrossApp {
         }
         break;
     }
+  }
+
+  private handleSaveImported(nextSave: SaveData): void {
+    this.save = nextSave;
+    sound.setMuted(this.save.muted);
+    this.applyFontScale(this.save.fontSize);
+    this.isDailyMode = false;
+    this.lastRefillAnchor = Date.now();
+    this.closeWinModal();
+    this.closeResetModal();
+    if (this.wordbookModal.isOpen()) {
+      this.wordbookModal.close();
+    }
+    this.loadCurrentLevel();
+    this.showToast('存档已导入并立即生效');
   }
 
   private switchPack(packId: string): void {
