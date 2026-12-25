@@ -1,4 +1,12 @@
-import type { FontSizeMode, MasteredRecord, PackProgressState, SaveData, WordEntry } from '../types.ts';
+import type {
+  DailyState,
+  FontSizeMode,
+  MasteredRecord,
+  PackProgressState,
+  SaveData,
+  WordEntry,
+} from '../types.ts';
+import { computeDailyStreak, getTodayDateKey, INITIAL_HINTS } from '../sim/progression.ts';
 
 const STORAGE_KEY = 'word-cross:save:v1';
 
@@ -12,15 +20,28 @@ function createDefaultPackState(): PackProgressState {
   };
 }
 
+function createDefaultDailyState(): DailyState {
+  return {
+    completedDates: [],
+    streak: 0,
+    activeDate: '',
+    placements: {},
+  };
+}
+
 function createDefaultSave(): SaveData {
   return {
     version: 1,
     activePackId: 'idioms',
     fontSize: 'large',
     muted: false,
+    hints: INITIAL_HINTS,
+    coins: 0,
+    daily: createDefaultDailyState(),
     packs: {
       idioms: createDefaultPackState(),
       poetry: createDefaultPackState(),
+      proverbs: createDefaultPackState(),
       mixed: createDefaultPackState(),
     },
     wordbook: {},
@@ -73,6 +94,34 @@ export function loadSaveData(): SaveData {
       }
     }
 
+    const todayKey = getTodayDateKey();
+    const rawDaily = parsed.daily && typeof parsed.daily === 'object' ? parsed.daily : null;
+    const completedDates =
+      rawDaily && Array.isArray(rawDaily.completedDates)
+        ? Array.from(
+            new Set(
+              rawDaily.completedDates.filter(
+                (s): s is string => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s)
+              )
+            )
+          ).sort()
+        : [];
+    const activeDate =
+      rawDaily && typeof rawDaily.activeDate === 'string' && rawDaily.activeDate === todayKey
+        ? rawDaily.activeDate
+        : '';
+    const dailyPlacements =
+      activeDate === todayKey && rawDaily && rawDaily.placements && typeof rawDaily.placements === 'object'
+        ? { ...rawDaily.placements }
+        : {};
+
+    const daily: DailyState = {
+      completedDates,
+      streak: computeDailyStreak(completedDates, todayKey),
+      activeDate,
+      placements: dailyPlacements,
+    };
+
     const wordbook: Record<string, MasteredRecord> = {};
     if (parsed.wordbook && typeof parsed.wordbook === 'object') {
       for (const [k, rec] of Object.entries(parsed.wordbook)) {
@@ -90,11 +139,23 @@ export function loadSaveData(): SaveData {
       }
     }
 
+    const hints =
+      typeof parsed.hints === 'number' && Number.isFinite(parsed.hints) && parsed.hints >= 0
+        ? Math.floor(parsed.hints)
+        : INITIAL_HINTS;
+    const coins =
+      typeof parsed.coins === 'number' && Number.isFinite(parsed.coins) && parsed.coins >= 0
+        ? Math.floor(parsed.coins)
+        : 0;
+
     return {
       version: 1,
       activePackId: typeof parsed.activePackId === 'string' ? parsed.activePackId : defaults.activePackId,
       fontSize: validFont,
       muted: Boolean(parsed.muted),
+      hints,
+      coins,
+      daily,
       packs,
       wordbook,
     };

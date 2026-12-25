@@ -110,11 +110,21 @@ class SoundEngine {
     this.pluck(392.0, 0, 0.16, 0.06); // Gentle G4
   }
 
-  playWordComplete(): void {
-    // Warm rising pentatonic triad: C5 -> E5 -> G5
-    this.pluck(523.25, 0, 0.45, 0.11);
-    this.pluck(659.25, 0.085, 0.48, 0.11);
-    this.pluck(783.99, 0.17, 0.62, 0.13);
+  playWordComplete(wordLength = 4): void {
+    // Warm rising guzheng/chime cascade along pentatonic scale
+    const notes = [523.25, 587.33, 659.25, 783.99, 880.0];
+    const count = Math.max(3, Math.min(5, wordLength));
+    for (let i = 0; i < count; i++) {
+      this.pluck(notes[i], i * 0.068, 0.48 + i * 0.04, 0.1 + i * 0.008);
+    }
+  }
+
+  playRankUp(): void {
+    // Celebratory imperial bronze chime flourish
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1174.66];
+    notes.forEach((n, idx) => {
+      this.pluck(n, idx * 0.085, 0.85, 0.12);
+    });
   }
 
   playLevelComplete(): void {

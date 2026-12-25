@@ -1,5 +1,5 @@
-import { getWordPacks } from '../src/data/registry.ts';
-import { generatePuzzle } from '../src/sim/generator.ts';
+import { getWordPack, getWordPacks } from '../src/data/registry.ts';
+import { generateDailyPuzzle, generatePuzzle } from '../src/sim/generator.ts';
 import { validatePuzzle } from '../src/sim/validator.ts';
 
 const CJK_ONLY_RE = /^[\u4e00-\u9fff]+$/;
@@ -298,6 +298,16 @@ for (const pack of packs) {
         fail(`[${pack.id}] 缺少作者/出处: "${entry.text}"`);
       }
     }
+    if (pack.id === 'proverbs') {
+      if (entry.text.length < 4 || entry.text.length > 8) {
+        invalidLength++;
+        fail(`[${pack.id}] 非 4~8 字格言: "${entry.text}" (len=${entry.text.length})`);
+      }
+      if (!entry.origin || entry.origin.trim().length < 3) {
+        missingOrigin++;
+        fail(`[${pack.id}] 缺少出处: "${entry.text}"`);
+      }
+    }
 
     if (REAL_IDIOM_TYPO_MAP.has(entry.text)) {
       typoHits++;
@@ -328,14 +338,19 @@ for (const pack of packs) {
   );
 }
 
-// Cross-pack overlap check between idioms and poetry
+// Cross-pack overlap check across idioms, poetry, and proverbs
 const idiomsSet = packEntrySets.get('idioms') ?? new Set();
 const poetrySet = packEntrySets.get('poetry') ?? new Set();
-const crossOverlap = [...poetrySet].filter((t) => idiomsSet.has(t));
-if (crossOverlap.length > 0) {
-  fail(`成语库与诗词库存在重复词条 (${crossOverlap.length}): ${crossOverlap.join(', ')}`);
+const proverbsSet = packEntrySets.get('proverbs') ?? new Set();
+const overlapIP = [...poetrySet].filter((t) => idiomsSet.has(t));
+const overlapIG = [...proverbsSet].filter((t) => idiomsSet.has(t));
+const overlapPG = [...proverbsSet].filter((t) => poetrySet.has(t));
+if (overlapIP.length > 0 || overlapIG.length > 0 || overlapPG.length > 0) {
+  fail(
+    `基础词库间存在跨库重复词条: 成语∩诗词=${overlapIP.length}, 成语∩格言=${overlapIG.length}, 诗词∩格言=${overlapPG.length}`
+  );
 } else {
-  console.log('  [PASS] 成语库与诗词库跨库去重检查: 0 重叠');
+  console.log('  [PASS] 成语 / 诗词 / 格言三库跨库去重检查: 0 重叠');
 }
 
 // 2. Verify infinite crossword generator across Levels 1..300 for every pack
@@ -404,6 +419,40 @@ for (const pack of packs) {
 }
 
 const elapsedMs = (performance.now() - t0).toFixed(1);
+
+// 3. Verify 30 days of offline deterministic Daily Challenge puzzles
+console.log('\n3) 每日一卷确定性校验 (连续 30 天)：');
+const mixedPack = getWordPack('mixed');
+const mixedSet = packEntrySets.get('mixed') ?? new Set();
+let dailyPassed = 0;
+for (let d = 1; d <= 30; d++) {
+  const dateKey = `2026-05-${String(d).padStart(2, '0')}`;
+  try {
+    const dp = generateDailyPuzzle(mixedPack, dateKey);
+    const res = validatePuzzle(dp);
+    if (!res.valid) {
+      fail(`[daily] ${dateKey} 校验失败: ${res.errors.join('; ')}`);
+      continue;
+    }
+    const unknown = dp.words.filter((w) => !mixedSet.has(w.entry.text));
+    if (unknown.length > 0) {
+      fail(`[daily] ${dateKey} 非词库词条: ${unknown.map((w) => w.entry.text).join(', ')}`);
+      continue;
+    }
+    if (d === 1 || d === 15 || d === 30) {
+      const again = generateDailyPuzzle(mixedPack, dateKey);
+      if (again.seed !== dp.seed) {
+        fail(`[daily] ${dateKey} 非确定性生成！`);
+        continue;
+      }
+    }
+    dailyPassed++;
+  } catch (err) {
+    fail(`[daily] ${dateKey} 抛出异常: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+console.log(`  ${dailyPassed === 30 ? '[PASS]' : '[FAIL]'} 每日一卷 (daily): ${dailyPassed}/30 天通过`);
+
 console.log(`\n总耗时: ${elapsedMs} ms`);
 
 if (hasFailure) {
@@ -411,4 +460,4 @@ if (hasFailure) {
   process.exit(1);
 }
 
-console.log(`\n全部词库与 ${TEST_LEVELS * packs.length} 关无限生成器校验 100% 通过！`);
+console.log(`\n全部词库、每日一卷与 ${TEST_LEVELS * packs.length} 关无限生成器校验 100% 通过！`);

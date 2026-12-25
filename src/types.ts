@@ -11,6 +11,8 @@ export interface WordEntry {
   origin?: string;
   /** Optional thematic tag */
   tag?: string;
+  /** Source pack ID populated when aggregated into mixed/daily packs */
+  sourcePackId?: string;
 }
 
 export interface WordPack {
@@ -87,11 +89,21 @@ export interface PackProgressState {
   placements: Record<string, string>;
 }
 
+export interface DailyState {
+  completedDates: string[];
+  streak: number;
+  activeDate: string;
+  placements: Record<string, string>;
+}
+
 export interface SaveData {
   version: number;
   activePackId: string;
   fontSize: FontSizeMode;
   muted: boolean;
+  hints: number;
+  coins: number;
+  daily: DailyState;
   packs: Record<string, PackProgressState>;
   wordbook: Record<string, MasteredRecord>;
 }

@@ -92,7 +92,7 @@ function getLevelParams(pack: WordPack, level: number): {
 } {
   const lv = Math.max(1, Math.floor(level));
 
-  if (pack.id === 'poetry') {
+  if (pack.id === 'poetry' || pack.id === 'proverbs') {
     let targetWords = 3;
     if (lv === 1) targetWords = 3;
     else if (lv <= 3) targetWords = 4;
@@ -101,7 +101,7 @@ function getLevelParams(pack: WordPack, level: number): {
     else targetWords = lv % 5 === 0 ? 7 : 6;
 
     const maxDim = lv <= 2 ? 12 : lv <= 8 ? 13 : 14;
-    const blankRatio = Math.min(0.58, 0.36 + Math.min(lv - 1, 20) * 0.011);
+    const blankRatio = Math.min(0.56, 0.36 + Math.min(lv - 1, 20) * 0.01);
     return { targetWords, maxDim, blankRatio };
   }
 
@@ -392,7 +392,13 @@ function finalizePuzzle(
     .map((w) => ({
       id: '',
       entry: w.entry,
-      packId: pack.id === 'mixed' ? (w.entry.origin ? 'poetry' : 'idioms') : pack.id,
+      packId:
+        w.entry.sourcePackId ??
+        (pack.id === 'mixed' || pack.id === 'daily'
+          ? w.entry.origin
+            ? 'poetry'
+            : 'idioms'
+          : pack.id),
       row: w.row - minR,
       col: w.col - minC,
       dir: w.dir,
@@ -592,4 +598,60 @@ export function generatePuzzle(pack: WordPack, level: number): GeneratedPuzzle {
   }
 
   throw new Error(`Failed to generate valid crossword puzzle for pack=${pack.id}, level=${safeLevel}`);
+}
+
+/**
+ * Generates an offline deterministic daily challenge crossword puzzle seeded by YYYY-MM-DD.
+ */
+export function generateDailyPuzzle(mixedPack: WordPack, dateKey: string): GeneratedPuzzle {
+  const index = getPackIndex(mixedPack);
+  const targetWords = 6;
+  const maxDim = 12;
+  const blankRatio = 0.5;
+  const virtualLevel = (hashString(`daily-lv:${dateKey}`) % 997) + 5;
+
+  for (let salt = 0; salt < 24; salt++) {
+    const seed = hashString(`word-cross:daily:v1:${dateKey}:s${salt}`);
+    const rng = new SeededRandom(seed);
+
+    let best: { words: TempWord[]; totalIntersections: number; rows: number; cols: number; score: number } | null =
+      null;
+
+    const attempts = salt === 0 ? 16 : 8;
+    const activeMaxDim = salt < 8 ? maxDim : maxDim + 2;
+
+    for (let a = 0; a < attempts; a++) {
+      const attempt = buildLayoutAttempt(mixedPack, index, virtualLevel, targetWords, activeMaxDim, rng, a);
+      const countScore = attempt.words.length * 40;
+      const densityScore = attempt.totalIntersections * 15;
+      const compactnessPenalty =
+        Math.max(attempt.rows, attempt.cols) * 2.5 + Math.abs(attempt.rows - attempt.cols) * 2;
+      const totalScore = countScore + densityScore - compactnessPenalty;
+
+      if (!best || totalScore > best.score) {
+        best = { ...attempt, score: totalScore };
+      }
+
+      if (attempt.words.length >= targetWords && attempt.totalIntersections >= targetWords) {
+        break;
+      }
+    }
+
+    if (!best || best.words.length < 3) continue;
+
+    const puzzle = finalizePuzzle(
+      { ...mixedPack, id: 'daily' },
+      1,
+      seed,
+      best.words,
+      blankRatio,
+      rng
+    );
+    const check = validatePuzzle(puzzle);
+    if (check.valid) {
+      return puzzle;
+    }
+  }
+
+  throw new Error(`Failed to generate valid daily puzzle for date=${dateKey}`);
 }

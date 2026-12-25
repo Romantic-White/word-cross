@@ -1,9 +1,18 @@
 import type { MasteredRecord, SaveData } from '../types.ts';
 import { getWordPack } from '../data/registry.ts';
+import { getRankInfo, getTotalClearedCount } from '../sim/progression.ts';
+
+type FilterPack = 'all' | 'idioms' | 'poetry' | 'proverbs';
+
+const CATEGORY_ORDER: readonly { id: 'idioms' | 'poetry' | 'proverbs'; label: string }[] = [
+  { id: 'idioms', label: '经典成语' },
+  { id: 'poetry', label: '诗词名句' },
+  { id: 'proverbs', label: '圣贤格言' },
+];
 
 export class WordbookModal {
   private backdrop: HTMLDivElement;
-  private filterPack: 'all' | 'idioms' | 'poetry' = 'all';
+  private filterPack: FilterPack = 'all';
   private searchQuery = '';
   private getSave: () => SaveData;
 
@@ -13,32 +22,34 @@ export class WordbookModal {
     this.backdrop.className = 'modal-backdrop';
     this.backdrop.setAttribute('role', 'dialog');
     this.backdrop.setAttribute('aria-modal', 'true');
-    this.backdrop.setAttribute('aria-label', '词韵簿');
+    this.backdrop.setAttribute('aria-label', '墨香词簿');
     this.backdrop.innerHTML = `
-      <div class="modal-card">
+      <div class="modal-card wordbook-modal-card">
         <div class="modal-header">
           <h2 class="modal-title">
             <span class="seal-emblem" style="width:30px;height:30px;font-size:17px;">簿</span>
-            词韵簿
+            墨香词簿
+            <span class="wordbook-rank-pill" data-role="wb-rank"></span>
           </h2>
-          <button type="button" class="modal-close-btn" data-action="close" data-tip="关闭词韵簿" aria-label="关闭词韵簿">×</button>
+          <button type="button" class="modal-close-btn" data-action="close" data-tip="关闭墨香词簿" aria-label="关闭墨香词簿">×</button>
         </div>
         <div class="modal-body">
+          <div class="wordbook-summary" data-role="wb-summary"></div>
           <div class="wordbook-toolbar">
-            <div class="pack-tabs" role="tablist" aria-label="词韵簿分类">
+            <div class="pack-tabs" role="tablist" aria-label="墨香词簿分类">
               <button type="button" class="pack-tab is-active" data-filter="all">全部</button>
               <button type="button" class="pack-tab" data-filter="idioms">经典成语</button>
               <button type="button" class="pack-tab" data-filter="poetry">诗词名句</button>
+              <button type="button" class="pack-tab" data-filter="proverbs">圣贤格言</button>
             </div>
             <input
               type="search"
               class="wordbook-search"
-              placeholder="搜索字词、释义或诗人…"
+              placeholder="搜索字词、释义或出处…"
               aria-label="搜索已收录词条"
             />
           </div>
-          <div class="wordbook-stats"></div>
-          <div class="wordbook-grid"></div>
+          <div class="wordbook-content" data-role="wb-content"></div>
         </div>
       </div>
     `;
@@ -48,15 +59,16 @@ export class WordbookModal {
     this.backdrop.addEventListener('click', (e) => {
       if (e.target === this.backdrop) {
         this.close();
+        return;
       }
       const target = e.target as HTMLElement;
       if (target.closest('[data-action="close"]')) {
         this.close();
+        return;
       }
       const filterBtn = target.closest<HTMLButtonElement>('[data-filter]');
-      if (filterBtn) {
-        const val = filterBtn.dataset.filter as 'all' | 'idioms' | 'poetry';
-        this.filterPack = val;
+      if (filterBtn && filterBtn.dataset.filter) {
+        this.filterPack = filterBtn.dataset.filter as FilterPack;
         this.renderList();
       }
     });
@@ -87,64 +99,135 @@ export class WordbookModal {
       (a, b) => b.masteredAt - a.masteredAt
     );
 
+    const rank = getRankInfo(getTotalClearedCount(save));
+    const rankEl = this.backdrop.querySelector<HTMLElement>('[data-role="wb-rank"]');
+    if (rankEl) {
+      rankEl.textContent = `文阶 · ${rank.current.name}`;
+    }
+
     const filterBtns = this.backdrop.querySelectorAll<HTMLButtonElement>('[data-filter]');
     filterBtns.forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.filter === this.filterPack);
     });
 
+    const totals = {
+      idioms: getWordPack('idioms').entries.length,
+      poetry: getWordPack('poetry').entries.length,
+      proverbs: getWordPack('proverbs').entries.length,
+    };
+    const grandTotal = totals.idioms + totals.poetry + totals.proverbs;
+    const pct = grandTotal > 0 ? Math.min(100, (allRecords.length / grandTotal) * 100) : 0;
+
+    const counts = {
+      idioms: allRecords.filter((r) => r.packId === 'idioms').length,
+      poetry: allRecords.filter((r) => r.packId === 'poetry').length,
+      proverbs: allRecords.filter((r) => r.packId === 'proverbs').length,
+    };
+
+    const summaryEl = this.backdrop.querySelector<HTMLDivElement>('[data-role="wb-summary"]')!;
+    summaryEl.innerHTML = `
+      <div class="wb-summary-top">
+        <span class="wb-summary-main">已收录 <strong>${allRecords.length.toLocaleString()}</strong> / ${grandTotal.toLocaleString()} 条</span>
+        <span class="wb-summary-sub">成语 ${counts.idioms}/${totals.idioms} · 诗词 ${counts.poetry}/${totals.poetry} · 格言 ${counts.proverbs}/${totals.proverbs}</span>
+      </div>
+      <div class="wb-progress-track" aria-hidden="true">
+        <div class="wb-progress-fill" style="width:${pct.toFixed(2)}%"></div>
+      </div>
+    `;
+
     const q = this.searchQuery.toLowerCase();
-    const filtered = allRecords.filter((rec) => {
-      if (this.filterPack !== 'all' && rec.packId !== this.filterPack) return false;
+    const matchQuery = (rec: MasteredRecord): boolean => {
       if (!q) return true;
       return (
         rec.text.toLowerCase().includes(q) ||
         rec.meaning.toLowerCase().includes(q) ||
-        (rec.origin && rec.origin.toLowerCase().includes(q)) ||
-        (rec.tag && rec.tag.toLowerCase().includes(q))
+        (rec.origin ? rec.origin.toLowerCase().includes(q) : false) ||
+        (rec.tag ? rec.tag.toLowerCase().includes(q) : false)
       );
-    });
+    };
 
-    const idiomsTotal = getWordPack('idioms').entries.length;
-    const poetryTotal = getWordPack('poetry').entries.length;
-    const idiomsCount = allRecords.filter((r) => r.packId === 'idioms').length;
-    const poetryCount = allRecords.filter((r) => r.packId === 'poetry').length;
+    const contentEl = this.backdrop.querySelector<HTMLDivElement>('[data-role="wb-content"]')!;
 
-    const statsEl = this.backdrop.querySelector<HTMLDivElement>('.wordbook-stats')!;
-    statsEl.textContent = `已收录 ${allRecords.length} 条（经典成语 ${idiomsCount}/${idiomsTotal} · 诗词名句 ${poetryCount}/${poetryTotal}），当前显示 ${filtered.length} 条`;
-
-    const gridEl = this.backdrop.querySelector<HTMLDivElement>('.wordbook-grid')!;
-    if (filtered.length === 0) {
-      gridEl.innerHTML = `
-        <div class="wordbook-empty" style="grid-column: 1 / -1;">
-          ${
-            allRecords.length === 0
-              ? '尚无收录词条，在盘面中填完任意一条成语或诗词名句，便会自动收入词韵簿。'
-              : '未找到匹配的词条，请更换关键词再试。'
-          }
+    if (allRecords.length === 0) {
+      contentEl.innerHTML = `
+        <div class="wordbook-empty">
+          尚无收录词条，在盘面中填完任意一条成语、诗词名句或圣贤格言，便会自动永久收入「墨香词簿」。
         </div>
       `;
       return;
     }
 
-    gridEl.innerHTML = filtered
-      .map((rec) => {
-        const packLabel = rec.packId === 'poetry' ? '诗词名句' : '经典成语';
-        const originHtml = rec.origin
-          ? `<div class="wordbook-entry-origin">${escapeHtml(rec.origin)}</div>`
-          : '';
+    if (this.filterPack === 'all') {
+      const groupsHtml = CATEGORY_ORDER.map((cat) => {
+        const catAll = allRecords.filter((r) => normalizePackId(r.packId) === cat.id);
+        const catMatched = catAll.filter(matchQuery);
+        if (q && catMatched.length === 0) return '';
+
+        const bodyHtml =
+          catMatched.length === 0
+            ? `<div class="wb-group-empty">暂未收录${cat.label}，通关对应词库即可收藏典故。</div>`
+            : `<div class="wordbook-grid">${catMatched.map(renderEntryCard).join('')}</div>`;
+
         return `
-          <article class="wordbook-entry">
-            <div class="wordbook-entry-head">
-              <span class="wordbook-entry-text">${escapeHtml(rec.text)}</span>
-              <span class="wordbook-entry-tag">${packLabel}</span>
-            </div>
-            ${originHtml}
-            <p class="wordbook-entry-meaning">${escapeHtml(rec.meaning)}</p>
-          </article>
+          <details class="wb-group" ${catMatched.length > 0 ? 'open' : ''}>
+            <summary class="wb-group-summary">
+              <span class="wb-group-title">${cat.label}</span>
+              <span class="wb-group-count">已收录 ${catAll.length} / ${totals[cat.id].toLocaleString()}${q ? `（匹配 ${catMatched.length}）` : ''}</span>
+            </summary>
+            <div class="wb-group-body">${bodyHtml}</div>
+          </details>
         `;
       })
-      .join('');
+        .filter(Boolean)
+        .join('');
+
+      contentEl.innerHTML =
+        groupsHtml || `<div class="wordbook-empty">未找到匹配的词条，请更换关键词再试。</div>`;
+      return;
+    }
+
+    const filtered = allRecords.filter(
+      (rec) => normalizePackId(rec.packId) === this.filterPack && matchQuery(rec)
+    );
+    if (filtered.length === 0) {
+      contentEl.innerHTML = `
+        <div class="wordbook-empty">
+          ${q ? '未找到匹配的词条，请更换关键词再试。' : '该分类尚无收录词条，通关后即可自动收入词簿。'}
+        </div>
+      `;
+      return;
+    }
+
+    contentEl.innerHTML = `<div class="wordbook-grid">${filtered.map(renderEntryCard).join('')}</div>`;
   }
+}
+
+function normalizePackId(packId: string): 'idioms' | 'poetry' | 'proverbs' {
+  if (packId === 'poetry') return 'poetry';
+  if (packId === 'proverbs') return 'proverbs';
+  return 'idioms';
+}
+
+function packLabelFor(packId: string): string {
+  if (packId === 'poetry') return '诗词名句';
+  if (packId === 'proverbs') return '圣贤格言';
+  return '经典成语';
+}
+
+function renderEntryCard(rec: MasteredRecord): string {
+  const originHtml = rec.origin
+    ? `<div class="wordbook-entry-origin">${escapeHtml(rec.origin)}</div>`
+    : '';
+  return `
+    <article class="wordbook-entry">
+      <div class="wordbook-entry-head">
+        <span class="wordbook-entry-text">${escapeHtml(rec.text)}</span>
+        <span class="wordbook-entry-tag">${packLabelFor(rec.packId)}</span>
+      </div>
+      ${originHtml}
+      <p class="wordbook-entry-meaning">${escapeHtml(rec.meaning)}</p>
+    </article>
+  `;
 }
 
 function escapeHtml(text: string): string {

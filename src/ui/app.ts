@@ -6,7 +6,24 @@ import type {
   SaveData,
 } from '../types.ts';
 import { getWordPack, getWordPacks } from '../data/registry.ts';
-import { generatePuzzle } from '../sim/generator.ts';
+import { generateDailyPuzzle, generatePuzzle } from '../sim/generator.ts';
+import {
+  COINS_PER_DAILY,
+  COINS_PER_HINT,
+  COINS_PER_LEVEL,
+  computeDailyStreak,
+  convertCoinsToHints,
+  DAILY_BONUS_HINTS,
+  formatShortDate,
+  getRankInfo,
+  getTodayDateKey,
+  getTotalClearedCount,
+  HINT_CHAR_COST,
+  PASSIVE_REFILL_CAP,
+  PASSIVE_REFILL_MS,
+  RANK_UP_BONUS_HINTS,
+  REVEAL_WORD_COST,
+} from '../sim/progression.ts';
 import { cellKey } from '../sim/validator.ts';
 import {
   getPackProgress,
@@ -17,7 +34,7 @@ import {
 import { sound } from '../audio/sound.ts';
 import { WordbookModal } from './wordbook.ts';
 
-const APP_VERSION = 'v0.1.5';
+const APP_VERSION = 'v0.1.6';
 const DRAG_THRESHOLD_PX = 8;
 
 interface CachedCellRect {
@@ -44,10 +61,25 @@ interface ActiveDragState {
   editableRects: CachedCellRect[];
 }
 
+interface CompletionSummary {
+  isDaily: boolean;
+  dateKey: string;
+  firstClear: boolean;
+  coinsEarned: number;
+  coinConvertedHints: number;
+  dailyHints: number;
+  promotedFrom: string | null;
+  promotedTo: string | null;
+  rankBonusHints: number;
+  streak: number;
+}
+
 export class WordCrossApp {
   private root: HTMLElement;
   private save: SaveData;
   private puzzle!: GeneratedPuzzle;
+  private isDailyMode = false;
+  private dailyDateKey = getTodayDateKey();
   /** cellKey -> tileId currently placed by the player */
   private placements: Record<string, string> = {};
   /** Currently selected blank cell key */
@@ -58,15 +90,21 @@ export class WordCrossApp {
   private completedWordIds = new Set<string>();
   /** Transient animation flags */
   private justPlacedKey: string | null = null;
-  private justWrongKey: string | null = null;
-  private justCompletedCellKeys = new Set<string>();
+  private justHintedKey: string | null = null;
+  private justWrongKeys = new Set<string>();
+  /** key -> shimmer delay ms for directional gold-ink flow */
+  private justCompletedCellDelays = new Map<string, number>();
 
   private wordbookModal!: WordbookModal;
   private winModalBackdrop!: HTMLDivElement;
+  private resetModalBackdrop!: HTMLDivElement;
   private toastEl!: HTMLDivElement;
   private toastTimer: number | null = null;
   private winModalTimer: number | null = null;
+  private refillTimer: number | null = null;
+  private lastRefillAnchor = Date.now();
   private placeStepCount = 0;
+  private lastCompletion: CompletionSummary | null = null;
 
   private dragState: ActiveDragState | null = null;
   private suppressClickUntil = 0;
@@ -80,6 +118,7 @@ export class WordCrossApp {
     this.buildShell();
     this.loadCurrentLevel();
     this.bindGlobalEvents();
+    this.startPassiveSupplyTicker();
   }
 
   private buildShell(): void {
@@ -87,7 +126,7 @@ export class WordCrossApp {
     const packTabsHtml = packs
       .map(
         (p) =>
-          `<button type="button" class="pack-tab" data-pack="${p.id}" role="tab">${p.name}</button>`
+          `<button type="button" class="pack-tab" data-pack="${p.id}" role="tab"><span class="pack-label-full">${p.name}</span><span class="pack-label-short">${p.shortName}</span></button>`
       )
       .join('');
 
@@ -100,6 +139,7 @@ export class WordCrossApp {
               <div class="brand-titles">
                 <h1 class="brand-name">墨韵填词</h1>
                 <span class="version-badge">${APP_VERSION}</span>
+                <span class="rank-seal-chip" data-role="rank-chip" data-tone="ink" data-tip="文阶成长">白衣</span>
               </div>
             </div>
             <nav class="pack-tabs" role="tablist" aria-label="选择题材词库">
@@ -108,7 +148,7 @@ export class WordCrossApp {
           </div>
 
           <div class="controls-group">
-            <div class="level-nav" aria-label="关卡切换">
+            <div class="level-nav" data-role="level-nav" aria-label="关卡切换">
               <button type="button" class="level-step-btn" data-action="prev-level" data-tip="上一关" aria-label="上一关">‹</button>
               <span class="level-pill" data-role="level-label">第 1 关</span>
               <span class="level-step-wrap" data-role="next-level-wrap" data-tip="通关当前关卡解锁下一关">
@@ -116,15 +156,30 @@ export class WordCrossApp {
               </span>
             </div>
 
+            <div class="daily-nav" data-role="daily-nav" hidden>
+              <span class="daily-pill" data-role="daily-pill">每日一卷</span>
+              <button type="button" class="daily-back-btn" data-action="exit-daily" data-tip="返回常规词库关卡">返回</button>
+            </div>
+
             <div class="header-tools-group">
+              <button type="button" class="header-action-btn daily-btn" data-action="open-daily" data-tip="每日一卷：今日专属佳题">
+                <span class="daily-btn-full">每日一卷</span>
+                <span class="daily-btn-short">每日</span>
+                <span class="daily-stamp" data-role="daily-stamp" hidden>已阅</span>
+              </button>
+
               <div class="font-switcher" role="group" aria-label="字号调节">
                 <button type="button" class="font-btn" data-font="normal">标准</button>
                 <button type="button" class="font-btn" data-font="large">大字</button>
                 <button type="button" class="font-btn" data-font="xlarge">特大<span class="font-btn-extra">字</span></button>
               </div>
 
-              <button type="button" class="header-action-btn wordbook-btn" data-action="open-wordbook" data-tip="查阅已掌握的成语与诗词">
-                <span>词韵簿</span>
+              <button type="button" class="header-action-btn font-cycle-btn" data-action="cycle-font" data-tip="一键切换护眼大字" aria-label="切换字号">
+                <span data-role="font-cycle-label">大字</span>
+              </button>
+
+              <button type="button" class="header-action-btn wordbook-btn" data-action="open-wordbook" data-tip="墨香词簿：查阅已收录成语、诗词与格言">
+                <span>词簿</span>
                 <span class="wordbook-count" data-role="wordbook-count">0</span>
               </button>
 
@@ -151,20 +206,22 @@ export class WordCrossApp {
 
           <section class="panel-card tools-card">
             <div class="tools-grid">
-              <button type="button" class="tool-btn is-primary" data-action="hint-char">
+              <button type="button" class="tool-btn is-primary" data-action="hint-char" data-tip="消耗 1 枚提示锦囊，精准填入当前焦点格">
                 <span class="tool-icon" aria-hidden="true">✦</span>
-                <span>提示一字</span>
+                <span>提示</span>
+                <span class="hint-badge" data-role="hint-count">5</span>
               </button>
-              <button type="button" class="tool-btn is-primary" data-action="reveal-word">
+              <button type="button" class="tool-btn is-primary" data-action="reveal-word" data-tip="消耗 2 枚提示锦囊，揭示当前完整词条">
                 <span class="tool-icon" aria-hidden="true">❖</span>
-                <span>揭示整词</span>
+                <span class="tool-label-full">揭示整词</span>
+                <span class="tool-label-short">整词</span>
               </button>
-              <button type="button" class="tool-btn is-warn" data-action="clear-wrong">
+              <button type="button" class="tool-btn is-warn" data-action="clear-wrong" data-tip="一键退回盘面上所有填错的汉字">
                 <span class="tool-icon" aria-hidden="true">⌫</span>
                 <span class="tool-label-full">清除错字</span>
-                <span class="tool-label-short">清错字</span>
+                <span class="tool-label-short">清错</span>
               </button>
-              <button type="button" class="tool-btn" data-action="reset-level">
+              <button type="button" class="tool-btn" data-action="reset-level" data-tip="清空本关已填汉字重新作答">
                 <span class="tool-icon" aria-hidden="true">↺</span>
                 <span class="tool-label-full">重置本关</span>
                 <span class="tool-label-short">重玩</span>
@@ -186,23 +243,68 @@ export class WordCrossApp {
     this.winModalBackdrop.innerHTML = `
       <div class="modal-card win-modal-card">
         <div class="modal-header">
-          <h2 class="modal-title">本关圆满</h2>
+          <h2 class="modal-title" data-role="win-title">本关圆满</h2>
           <button type="button" class="modal-close-btn" data-action="close-win" data-tip="关闭" aria-label="关闭">×</button>
         </div>
         <div class="modal-body" data-role="win-body"></div>
         <div class="modal-footer">
-          <button type="button" class="secondary-cta-btn" data-action="win-wordbook">查看词韵簿</button>
+          <button type="button" class="secondary-cta-btn" data-action="win-wordbook">查看墨香词簿</button>
           <button type="button" class="primary-cta-btn" data-action="win-next">进入下一关 →</button>
         </div>
       </div>
     `;
     this.root.appendChild(this.winModalBackdrop);
 
+    this.resetModalBackdrop = document.createElement('div');
+    this.resetModalBackdrop.className = 'modal-backdrop';
+    this.resetModalBackdrop.setAttribute('role', 'dialog');
+    this.resetModalBackdrop.setAttribute('aria-modal', 'true');
+    this.resetModalBackdrop.setAttribute('aria-label', '确认重置本关');
+    this.resetModalBackdrop.innerHTML = `
+      <div class="modal-card confirm-modal-card">
+        <div class="modal-header">
+          <h2 class="modal-title">
+            <span class="seal-emblem" style="width:28px;height:28px;font-size:16px;">重</span>
+            重置本关
+          </h2>
+          <button type="button" class="modal-close-btn" data-action="cancel-reset" data-tip="取消" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body confirm-modal-body">
+          <p class="confirm-lead">重置本关已填汉字？</p>
+          <p class="confirm-sub">当前盘面已填入与已锁定的汉字都将退回候选区，从头作答。</p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="secondary-cta-btn" data-action="cancel-reset">继续作答</button>
+          <button type="button" class="primary-cta-btn" data-action="confirm-reset">确认重置</button>
+        </div>
+      </div>
+    `;
+    this.root.appendChild(this.resetModalBackdrop);
+
     this.toastEl = document.createElement('div');
     this.toastEl.className = 'toast';
     this.toastEl.setAttribute('role', 'status');
     this.toastEl.setAttribute('aria-live', 'polite');
     this.root.appendChild(this.toastEl);
+  }
+
+  private startPassiveSupplyTicker(): void {
+    if (this.refillTimer !== null) window.clearInterval(this.refillTimer);
+    this.lastRefillAnchor = Date.now();
+    this.refillTimer = window.setInterval(() => {
+      if (document.hidden) return;
+      if (this.save.hints >= PASSIVE_REFILL_CAP) {
+        this.lastRefillAnchor = Date.now();
+        return;
+      }
+      if (Date.now() - this.lastRefillAnchor >= PASSIVE_REFILL_MS) {
+        this.save.hints += 1;
+        this.lastRefillAnchor = Date.now();
+        persistSaveData(this.save);
+        this.renderToolsState();
+        this.showToast('墨韵补给：获赠 1 枚提示锦囊');
+      }
+    }, 5000);
   }
 
   private bindGlobalEvents(): void {
@@ -251,7 +353,7 @@ export class WordCrossApp {
       this.handlePointerEnd(e, true);
     });
 
-    // Standard click handling for header buttons, tools, empty/prefilled cells, and keyboard-activated tiles
+    // Standard click handling
     this.root.addEventListener('click', (e) => {
       const target = e.target as HTMLElement;
 
@@ -269,7 +371,6 @@ export class WordCrossApp {
 
       const cellBtn = target.closest<HTMLButtonElement>('[data-cell-key]');
       if (cellBtn && cellBtn.dataset.cellKey) {
-        // Ignore click synthesized right after pointerup on an unlocked placed cell
         if (performance.now() < this.suppressClickUntil) return;
         this.handleCellClick(cellBtn.dataset.cellKey);
         return;
@@ -277,7 +378,6 @@ export class WordCrossApp {
 
       const candBtn = target.closest<HTMLButtonElement>('[data-tile-id]');
       if (candBtn && candBtn.dataset.tileId) {
-        // Ignore click synthesized right after pointerup; still allow keyboard Enter/Space clicks
         if (performance.now() < this.suppressClickUntil) return;
         this.handleCandidateClick(candBtn.dataset.tileId);
         return;
@@ -295,15 +395,23 @@ export class WordCrossApp {
       }
     });
 
+    this.resetModalBackdrop.addEventListener('click', (e) => {
+      if (e.target === this.resetModalBackdrop) {
+        this.closeResetModal();
+      }
+    });
+
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
+        if (this.resetModalBackdrop.classList.contains('is-open')) this.closeResetModal();
         if (this.wordbookModal.isOpen()) this.wordbookModal.close();
         if (this.winModalBackdrop.classList.contains('is-open')) this.closeWinModal();
         return;
       }
       if (
         this.wordbookModal.isOpen() ||
-        this.winModalBackdrop.classList.contains('is-open')
+        this.winModalBackdrop.classList.contains('is-open') ||
+        this.resetModalBackdrop.classList.contains('is-open')
       ) {
         return;
       }
@@ -318,17 +426,22 @@ export class WordCrossApp {
       }
     });
 
-    const boardFrame = this.root.querySelector<HTMLDivElement>('[data-role="board-frame"]');
-    if (boardFrame && typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(() => {
+    let resizeRaf: number | null = null;
+    const scheduleBoardResize = () => {
+      if (resizeRaf !== null) return;
+      resizeRaf = window.requestAnimationFrame(() => {
+        resizeRaf = null;
         this.updateBoardCellSize();
       });
+    };
+
+    const boardFrame = this.root.querySelector<HTMLDivElement>('[data-role="board-frame"]');
+    if (boardFrame && typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(scheduleBoardResize);
       ro.observe(boardFrame);
     }
 
-    window.addEventListener('resize', () => {
-      this.updateBoardCellSize();
-    });
+    window.addEventListener('resize', scheduleBoardResize);
   }
 
   /* ==================== 拖拽与点选统一手势 ==================== */
@@ -438,7 +551,6 @@ export class WordCrossApp {
       state.ghostEl.style.transform = `translate3d(${pos.x}px, ${pos.y}px, 0) translate(-50%, -50%) scale(1.08)`;
     }
 
-    // Hit test at lifted center on touch (matches visual tile), exact pointer on mouse
     const hitY = state.isTouch ? pos.y : e.clientY;
     const hovered = this.hitTestEditableCell(state, pos.x, hitY);
     this.setDropHoverHighlight(hovered);
@@ -448,7 +560,6 @@ export class WordCrossApp {
     const state = this.dragState;
     if (!state || e.pointerId !== state.pointerId) return;
 
-    // Prevent trailing browser click event from firing after pointerup
     this.suppressClickUntil = performance.now() + 320;
 
     if (state.ghostEl) {
@@ -462,7 +573,6 @@ export class WordCrossApp {
 
     if (cancelled) return;
 
-    // Short tap / click (< DRAG_THRESHOLD_PX)
     if (!state.dragging) {
       if (state.source === 'tray') {
         this.handleCandidateClick(state.tileId);
@@ -472,7 +582,6 @@ export class WordCrossApp {
       return;
     }
 
-    // Drag drop!
     const pos = this.getGhostCoords(state, e.clientX, e.clientY);
     const hitY = state.isTouch ? pos.y : e.clientY;
     const dropKey = this.hitTestEditableCell(state, pos.x, hitY);
@@ -480,7 +589,6 @@ export class WordCrossApp {
     if (dropKey) {
       this.handleTileDropOnCell(state, dropKey);
     } else if (state.source === 'board' && state.fromKey) {
-      // Dragged an unlocked placed tile off the board -> return cleanly to candidate tray
       delete this.placements[state.fromKey];
       this.selectedKey = state.fromKey;
       sound.playClear();
@@ -501,7 +609,6 @@ export class WordCrossApp {
       }
       this.placements[dropKey] = state.tileId;
     } else {
-      // From tray: replace any unlocked tile at dropKey (old tile returns automatically to tray)
       this.placements[dropKey] = state.tileId;
     }
 
@@ -518,10 +625,19 @@ export class WordCrossApp {
   private handleAction(action: string): void {
     switch (action) {
       case 'prev-level':
-        this.goToLevel(this.puzzle.level - 1);
+        if (!this.isDailyMode) this.goToLevel(this.puzzle.level - 1);
         break;
       case 'next-level':
-        this.goToLevel(this.puzzle.level + 1);
+        if (!this.isDailyMode) this.goToLevel(this.puzzle.level + 1);
+        break;
+      case 'open-daily':
+        this.enterDailyMode();
+        break;
+      case 'exit-daily':
+        this.exitDailyMode();
+        break;
+      case 'cycle-font':
+        this.cycleFontScale();
         break;
       case 'open-wordbook':
         this.wordbookModal.open();
@@ -543,6 +659,13 @@ export class WordCrossApp {
         this.useClearWrong();
         break;
       case 'reset-level':
+        this.openResetModal();
+        break;
+      case 'cancel-reset':
+        this.closeResetModal();
+        break;
+      case 'confirm-reset':
+        this.closeResetModal();
         this.useResetLevel();
         break;
       case 'close-win':
@@ -554,16 +677,39 @@ export class WordCrossApp {
         break;
       case 'win-next':
         this.closeWinModal();
-        this.goToLevel(this.puzzle.level + 1);
+        if (this.isDailyMode) {
+          this.exitDailyMode();
+        } else {
+          this.goToLevel(this.puzzle.level + 1);
+        }
         break;
     }
   }
 
   private switchPack(packId: string): void {
-    if (this.save.activePackId === packId) return;
+    if (!this.isDailyMode && this.save.activePackId === packId) return;
+    this.isDailyMode = false;
     this.save.activePackId = packId;
     persistSaveData(this.save);
     this.closeWinModal();
+    this.closeResetModal();
+    this.loadCurrentLevel();
+  }
+
+  private enterDailyMode(): void {
+    this.dailyDateKey = getTodayDateKey();
+    if (this.isDailyMode) return;
+    this.isDailyMode = true;
+    this.closeWinModal();
+    this.closeResetModal();
+    this.loadCurrentLevel();
+  }
+
+  private exitDailyMode(): void {
+    if (!this.isDailyMode) return;
+    this.isDailyMode = false;
+    this.closeWinModal();
+    this.closeResetModal();
     this.loadCurrentLevel();
   }
 
@@ -578,7 +724,17 @@ export class WordCrossApp {
     progress.currentLevel = targetLevel;
     persistSaveData(this.save);
     this.closeWinModal();
+    this.closeResetModal();
     this.loadCurrentLevel();
+  }
+
+  private cycleFontScale(): void {
+    const order: FontSizeMode[] = ['normal', 'large', 'xlarge'];
+    const idx = order.indexOf(this.save.fontSize);
+    const next = order[(idx + 1) % order.length];
+    this.setFontScale(next);
+    const label = next === 'normal' ? '标准字号' : next === 'large' ? '护眼大字' : '特大字号';
+    this.showToast(`已切换为${label}`);
   }
 
   private setFontScale(mode: FontSizeMode): void {
@@ -599,32 +755,53 @@ export class WordCrossApp {
       this.winModalTimer = null;
     }
 
-    const pack = getWordPack(this.save.activePackId);
-    const progress = getPackProgress(this.save, pack.id);
-    const level = Math.max(1, Math.min(progress.currentLevel, progress.unlockedLevel));
-    if (progress.currentLevel !== level) {
-      progress.currentLevel = level;
-      persistSaveData(this.save);
-    }
-    this.puzzle = generatePuzzle(pack, level);
-
-    const validTileIds = new Set(this.puzzle.candidates.map((t) => t.tileId));
-    const blankSet = new Set(this.puzzle.blankKeys);
     this.placements = {};
-    if (progress.activeLevel === level && progress.placements) {
-      const used = new Set<string>();
-      for (const [k, tid] of Object.entries(progress.placements)) {
-        if (blankSet.has(k) && validTileIds.has(tid) && !used.has(tid)) {
-          this.placements[k] = tid;
-          used.add(tid);
+
+    if (this.isDailyMode) {
+      this.dailyDateKey = getTodayDateKey();
+      const mixedPack = getWordPack('mixed');
+      this.puzzle = generateDailyPuzzle(mixedPack, this.dailyDateKey);
+
+      const validTileIds = new Set(this.puzzle.candidates.map((t) => t.tileId));
+      const blankSet = new Set(this.puzzle.blankKeys);
+      if (this.save.daily.activeDate === this.dailyDateKey && this.save.daily.placements) {
+        const used = new Set<string>();
+        for (const [k, tid] of Object.entries(this.save.daily.placements)) {
+          if (blankSet.has(k) && validTileIds.has(tid) && !used.has(tid)) {
+            this.placements[k] = tid;
+            used.add(tid);
+          }
+        }
+      }
+    } else {
+      const pack = getWordPack(this.save.activePackId);
+      const progress = getPackProgress(this.save, pack.id);
+      const level = Math.max(1, Math.min(progress.currentLevel, progress.unlockedLevel));
+      if (progress.currentLevel !== level) {
+        progress.currentLevel = level;
+        persistSaveData(this.save);
+      }
+      this.puzzle = generatePuzzle(pack, level);
+
+      const validTileIds = new Set(this.puzzle.candidates.map((t) => t.tileId));
+      const blankSet = new Set(this.puzzle.blankKeys);
+      if (progress.activeLevel === level && progress.placements) {
+        const used = new Set<string>();
+        for (const [k, tid] of Object.entries(progress.placements)) {
+          if (blankSet.has(k) && validTileIds.has(tid) && !used.has(tid)) {
+            this.placements[k] = tid;
+            used.add(tid);
+          }
         }
       }
     }
 
     this.completedWordIds = new Set<string>();
     this.justPlacedKey = null;
-    this.justWrongKey = null;
-    this.justCompletedCellKeys.clear();
+    this.justHintedKey = null;
+    this.justWrongKeys.clear();
+    this.justCompletedCellDelays.clear();
+    this.lastCompletion = null;
 
     for (const w of this.puzzle.words) {
       if (this.isWordSolved(w)) {
@@ -644,9 +821,14 @@ export class WordCrossApp {
   }
 
   private saveCurrentPlacements(): void {
-    const progress = getPackProgress(this.save, this.puzzle.packId);
-    progress.activeLevel = this.puzzle.level;
-    progress.placements = { ...this.placements };
+    if (this.isDailyMode) {
+      this.save.daily.activeDate = this.dailyDateKey;
+      this.save.daily.placements = { ...this.placements };
+    } else {
+      const progress = getPackProgress(this.save, this.puzzle.packId);
+      progress.activeLevel = this.puzzle.level;
+      progress.placements = { ...this.placements };
+    }
     persistSaveData(this.save);
   }
 
@@ -666,6 +848,15 @@ export class WordCrossApp {
       const c = word.dir === 'H' ? word.col + i : word.col;
       const ch = this.getPlacedChar(cellKey(r, c));
       if (ch !== word.entry.text[i]) return false;
+    }
+    return true;
+  }
+
+  private isWordFilled(word: PlacedWord): boolean {
+    for (let i = 0; i < word.length; i++) {
+      const r = word.dir === 'H' ? word.row : word.row + i;
+      const c = word.dir === 'H' ? word.col + i : word.col;
+      if (this.getPlacedChar(cellKey(r, c)) === null) return false;
     }
     return true;
   }
@@ -721,14 +912,15 @@ export class WordCrossApp {
   }
 
   private advanceSelection(fromKey: string, currentWord: PlacedWord | null): void {
-    if (currentWord) {
+    if (currentWord && !this.completedWordIds.has(currentWord.id)) {
       const keys = this.getWordCellKeys(currentWord);
       const startIdx = Math.max(0, keys.indexOf(fromKey));
 
+      // Scan forward along reading direction first, then wrap within current word
       for (let step = 1; step <= keys.length; step++) {
         const k = keys[(startIdx + step) % keys.length];
         const cell = this.puzzle.cells[k];
-        if (cell.prefilled) continue;
+        if (cell.prefilled || this.isCellLocked(k)) continue;
         if (!this.placements[k]) {
           this.selectedKey = k;
           this.activeDir = currentWord.dir;
@@ -738,7 +930,7 @@ export class WordCrossApp {
       for (let step = 1; step <= keys.length; step++) {
         const k = keys[(startIdx + step) % keys.length];
         const cell = this.puzzle.cells[k];
-        if (cell.prefilled) continue;
+        if (cell.prefilled || this.isCellLocked(k)) continue;
         if (this.getPlacedChar(k) !== cell.solution) {
           this.selectedKey = k;
           this.activeDir = currentWord.dir;
@@ -747,6 +939,7 @@ export class WordCrossApp {
       }
     }
 
+    // Current word is full/solved -> jump cleanly to first empty blank of next unfinished word
     for (const w of this.puzzle.words) {
       if (this.completedWordIds.has(w.id)) continue;
       for (const k of this.getWordCellKeys(w)) {
@@ -772,8 +965,9 @@ export class WordCrossApp {
     if (!cell) return;
 
     this.justPlacedKey = null;
-    this.justWrongKey = null;
-    this.justCompletedCellKeys.clear();
+    this.justHintedKey = null;
+    this.justWrongKeys.clear();
+    this.justCompletedCellDelays.clear();
 
     if (cell.prefilled || this.isCellLocked(key)) {
       const unsolvedWord = cell.wordIds
@@ -855,10 +1049,24 @@ export class WordCrossApp {
     this.finalizePlacementAt(targetKey, activeWordBefore);
   }
 
+  private recordShimmerDelays(newlyCompleted: PlacedWord[]): void {
+    for (const w of newlyCompleted) {
+      const keys = this.getWordCellKeys(w);
+      keys.forEach((k, idx) => {
+        const delay = idx * 55;
+        const prev = this.justCompletedCellDelays.get(k);
+        if (prev === undefined || delay < prev) {
+          this.justCompletedCellDelays.set(k, delay);
+        }
+      });
+    }
+  }
+
   private finalizePlacementAt(targetKey: string, activeWordBefore: PlacedWord | null): void {
     this.justPlacedKey = null;
-    this.justWrongKey = null;
-    this.justCompletedCellKeys.clear();
+    this.justHintedKey = null;
+    this.justWrongKeys.clear();
+    this.justCompletedCellDelays.clear();
 
     const placedChar = this.getPlacedChar(targetKey);
     const isCorrect = placedChar === this.puzzle.cells[targetKey].solution;
@@ -866,22 +1074,30 @@ export class WordCrossApp {
     const newlyCompleted = this.checkNewWordCompletions();
 
     if (newlyCompleted.length > 0) {
-      for (const w of newlyCompleted) {
-        for (const k of this.getWordCellKeys(w)) {
-          this.justCompletedCellKeys.add(k);
-        }
-      }
+      this.recordShimmerDelays(newlyCompleted);
       if (this.isPuzzleComplete()) {
-        sound.playLevelComplete();
         this.onLevelCompleted();
       } else {
-        sound.playWordComplete();
+        const maxLen = Math.max(...newlyCompleted.map((w) => w.length));
+        sound.playWordComplete(maxLen);
       }
     } else if (isCorrect) {
       this.justPlacedKey = targetKey;
       sound.playPlace(this.placeStepCount++);
     } else {
-      this.justWrongKey = targetKey;
+      this.justWrongKeys.add(targetKey);
+      // If any word touching this cell is now completely filled with mistakes, gently nudge all its wrong cells
+      const cell = this.puzzle.cells[targetKey];
+      for (const wid of cell.wordIds) {
+        const w = this.puzzle.words.find((item) => item.id === wid);
+        if (w && this.isWordFilled(w) && !this.isWordSolved(w)) {
+          for (const k of this.getWordCellKeys(w)) {
+            if (!this.puzzle.cells[k].prefilled && this.getPlacedChar(k) !== this.puzzle.cells[k].solution) {
+              this.justWrongKeys.add(k);
+            }
+          }
+        }
+      }
       sound.playWrong();
     }
 
@@ -910,19 +1126,71 @@ export class WordCrossApp {
   }
 
   private onLevelCompleted(): void {
-    const progress = getPackProgress(this.save, this.puzzle.packId);
-    if (!progress.completedLevels.includes(this.puzzle.level)) {
-      progress.completedLevels.push(this.puzzle.level);
+    const rankBefore = getRankInfo(getTotalClearedCount(this.save));
+
+    let firstClear = false;
+    let coinsEarned = 0;
+    let dailyHints = 0;
+
+    if (this.isDailyMode) {
+      if (!this.save.daily.completedDates.includes(this.dailyDateKey)) {
+        firstClear = true;
+        this.save.daily.completedDates.push(this.dailyDateKey);
+        this.save.daily.completedDates.sort();
+        this.save.daily.streak = computeDailyStreak(this.save.daily.completedDates, this.dailyDateKey);
+        coinsEarned = COINS_PER_DAILY;
+        dailyHints = DAILY_BONUS_HINTS;
+        this.save.coins += coinsEarned;
+        this.save.hints += dailyHints;
+      }
+    } else {
+      const progress = getPackProgress(this.save, this.puzzle.packId);
+      if (!progress.completedLevels.includes(this.puzzle.level)) {
+        firstClear = true;
+        progress.completedLevels.push(this.puzzle.level);
+        coinsEarned = COINS_PER_LEVEL;
+        this.save.coins += coinsEarned;
+      }
+      if (this.puzzle.level >= progress.unlockedLevel) {
+        progress.unlockedLevel = this.puzzle.level + 1;
+      }
     }
-    if (this.puzzle.level >= progress.unlockedLevel) {
-      progress.unlockedLevel = this.puzzle.level + 1;
+
+    const coinConvertedHints = convertCoinsToHints(this.save);
+    const rankAfter = getRankInfo(getTotalClearedCount(this.save));
+    const promoted = rankAfter.current.index > rankBefore.current.index;
+    const rankBonusHints = promoted
+      ? (rankAfter.current.index - rankBefore.current.index) * RANK_UP_BONUS_HINTS
+      : 0;
+    if (rankBonusHints > 0) {
+      this.save.hints += rankBonusHints;
     }
+
+    this.lastCompletion = {
+      isDaily: this.isDailyMode,
+      dateKey: this.dailyDateKey,
+      firstClear,
+      coinsEarned,
+      coinConvertedHints,
+      dailyHints,
+      promotedFrom: promoted ? rankBefore.current.name : null,
+      promotedTo: promoted ? rankAfter.current.name : null,
+      rankBonusHints,
+      streak: this.save.daily.streak,
+    };
+
     persistSaveData(this.save);
+
+    if (promoted) {
+      sound.playRankUp();
+    } else {
+      sound.playLevelComplete();
+    }
 
     if (this.winModalTimer !== null) window.clearTimeout(this.winModalTimer);
     this.winModalTimer = window.setTimeout(() => {
       this.openWinModal();
-    }, 520);
+    }, 560);
   }
 
   private acquireTileForChar(char: string, excludeKey: string): string | null {
@@ -954,8 +1222,23 @@ export class WordCrossApp {
     return null;
   }
 
+  private describeHintShortage(need: number): string {
+    if (this.save.hints < PASSIVE_REFILL_CAP) {
+      const remSec = Math.max(
+        5,
+        Math.ceil((PASSIVE_REFILL_MS - (Date.now() - this.lastRefillAnchor)) / 1000)
+      );
+      return `提示锦囊不足（需 ${need} 枚）· 约 ${remSec} 秒后自动补给或通关赚取`;
+    }
+    return `提示锦囊不足（需 ${need} 枚），通关或完成每日一卷可获赠`;
+  }
+
   private useHintChar(): void {
     if (this.isPuzzleComplete()) return;
+    if (this.save.hints < HINT_CHAR_COST) {
+      this.showToast(this.describeHintShortage(HINT_CHAR_COST));
+      return;
+    }
 
     let targetKey = this.selectedKey;
     if (
@@ -977,21 +1260,25 @@ export class WordCrossApp {
     const tid = this.acquireTileForChar(solution, targetKey);
     if (!tid) return;
 
+    this.save.hints -= HINT_CHAR_COST;
+    if (this.save.hints < PASSIVE_REFILL_CAP) {
+      this.lastRefillAnchor = Date.now();
+    }
+
     this.placements[targetKey] = tid;
     this.justPlacedKey = targetKey;
-    this.justWrongKey = null;
-    this.justCompletedCellKeys.clear();
+    this.justHintedKey = targetKey;
+    this.justWrongKeys.clear();
+    this.justCompletedCellDelays.clear();
 
     const newly = this.checkNewWordCompletions();
     if (newly.length > 0) {
-      for (const w of newly) {
-        for (const k of this.getWordCellKeys(w)) this.justCompletedCellKeys.add(k);
-      }
+      this.recordShimmerDelays(newly);
       if (this.isPuzzleComplete()) {
-        sound.playLevelComplete();
         this.onLevelCompleted();
       } else {
-        sound.playWordComplete();
+        const maxLen = Math.max(...newly.map((w) => w.length));
+        sound.playWordComplete(maxLen);
       }
     } else {
       sound.playPlace(this.placeStepCount++);
@@ -1000,17 +1287,26 @@ export class WordCrossApp {
     this.advanceSelection(targetKey, activeWordBefore);
     this.saveCurrentPlacements();
     this.renderAll();
-    this.showToast(`已填入提示字「${solution}」`);
+    this.showToast(`已填入提示字「${solution}」（余 ${this.save.hints} 锦囊）`);
   }
 
   private useRevealWord(): void {
     if (this.isPuzzleComplete()) return;
+    if (this.save.hints < REVEAL_WORD_COST) {
+      this.showToast(this.describeHintShortage(REVEAL_WORD_COST));
+      return;
+    }
 
     let word = this.getActiveWord();
     if (!word || this.completedWordIds.has(word.id)) {
       word = this.puzzle.words.find((w) => !this.completedWordIds.has(w.id)) ?? null;
     }
     if (!word) return;
+
+    this.save.hints -= REVEAL_WORD_COST;
+    if (this.save.hints < PASSIVE_REFILL_CAP) {
+      this.lastRefillAnchor = Date.now();
+    }
 
     const keys = this.getWordCellKeys(word);
     for (const k of keys) {
@@ -1031,25 +1327,23 @@ export class WordCrossApp {
     }
 
     this.justPlacedKey = null;
-    this.justWrongKey = null;
-    this.justCompletedCellKeys.clear();
+    this.justHintedKey = null;
+    this.justWrongKeys.clear();
+    this.justCompletedCellDelays.clear();
 
     const newly = this.checkNewWordCompletions();
-    for (const w of newly) {
-      for (const k of this.getWordCellKeys(w)) this.justCompletedCellKeys.add(k);
-    }
+    this.recordShimmerDelays(newly);
 
     if (this.isPuzzleComplete()) {
-      sound.playLevelComplete();
       this.onLevelCompleted();
     } else {
-      sound.playWordComplete();
+      sound.playWordComplete(word.length);
     }
 
     this.advanceSelection(keys[keys.length - 1], word);
     this.saveCurrentPlacements();
     this.renderAll();
-    this.showToast(`已揭示「${word.entry.text}」`);
+    this.showToast(`已揭示「${word.entry.text}」（余 ${this.save.hints} 锦囊）`);
   }
 
   private useClearWrong(): void {
@@ -1071,19 +1365,29 @@ export class WordCrossApp {
     }
 
     if (firstCleared) this.selectedKey = firstCleared;
-    this.justWrongKey = null;
+    this.justWrongKeys.clear();
     sound.playClear();
     this.saveCurrentPlacements();
     this.renderAll();
-    this.showToast(`已清除 ${cleared} 个错字`);
+    this.showToast(`已退回 ${cleared} 个错字`);
+  }
+
+  private openResetModal(): void {
+    if (Object.keys(this.placements).length === 0) return;
+    this.resetModalBackdrop.classList.add('is-open');
+  }
+
+  private closeResetModal(): void {
+    this.resetModalBackdrop.classList.remove('is-open');
   }
 
   private useResetLevel(): void {
     this.placements = {};
     this.completedWordIds.clear();
     this.justPlacedKey = null;
-    this.justWrongKey = null;
-    this.justCompletedCellKeys.clear();
+    this.justHintedKey = null;
+    this.justWrongKeys.clear();
+    this.justCompletedCellDelays.clear();
     this.selectedKey = this.findFirstEditableBlank();
     if (this.selectedKey) {
       const w = this.puzzle.words.find((item) => item.id === this.puzzle.cells[this.selectedKey!].wordIds[0]);
@@ -1101,11 +1405,16 @@ export class WordCrossApp {
     if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => {
       this.toastEl.classList.remove('is-visible');
-    }, 1800);
+    }, 2000);
   }
 
   private openWinModal(): void {
-    const pack = getWordPack(this.puzzle.packId);
+    const summary = this.lastCompletion;
+    const isDaily = this.isDailyMode;
+    const pack = getWordPack(this.save.activePackId);
+    const titleEl = this.winModalBackdrop.querySelector<HTMLElement>('[data-role="win-title"]')!;
+    titleEl.textContent = isDaily ? '每日一卷 · 已阅' : '本关圆满';
+
     const body = this.winModalBackdrop.querySelector<HTMLDivElement>('[data-role="win-body"]')!;
     const wordsHtml = this.puzzle.words
       .map((w) => {
@@ -1124,17 +1433,53 @@ export class WordCrossApp {
       })
       .join('');
 
+    const rewardBadges: string[] = [];
+    if (summary && summary.coinsEarned > 0) {
+      rewardBadges.push(`<span class="win-reward-chip">墨韵币 +${summary.coinsEarned}（${this.save.coins}/${COINS_PER_HINT}）</span>`);
+    }
+    if (summary && summary.dailyHints > 0) {
+      rewardBadges.push(`<span class="win-reward-chip is-gold">每日锦囊 +${summary.dailyHints}</span>`);
+    }
+    if (summary && summary.coinConvertedHints > 0) {
+      rewardBadges.push(`<span class="win-reward-chip is-gold">满币兑换锦囊 +${summary.coinConvertedHints}</span>`);
+    }
+    if (isDaily) {
+      rewardBadges.push(`<span class="win-reward-chip is-seal">已阅 · 连签 ${this.save.daily.streak} 天</span>`);
+    }
+
+    const rankUpHtml =
+      summary && summary.promotedFrom && summary.promotedTo
+        ? `
+          <div class="rank-up-banner">
+            <div class="rank-up-seal">晋</div>
+            <div class="rank-up-text">
+              <div class="rank-up-title">文阶晋升 · ${escapeHtml(summary.promotedFrom)} → ${escapeHtml(summary.promotedTo)}</div>
+              <div class="rank-up-sub">喜获佳阶，额外获赠提示锦囊 +${summary.rankBonusHints}</div>
+            </div>
+          </div>
+        `
+        : '';
+
+    const headingText = isDaily
+      ? `每日一卷 · ${formatShortDate(this.dailyDateKey)} 圆满`
+      : `${pack.name} · 第 ${this.puzzle.level} 关完成`;
+    const subText = isDaily
+      ? `今日 ${this.puzzle.words.length} 条佳句已收录入「墨香词簿」`
+      : `本关 ${this.puzzle.words.length} 条${pack.unitLabel}已收入「墨香词簿」`;
+
     body.innerHTML = `
       <div class="win-banner">
-        <div class="win-seal">雅</div>
-        <h3 class="win-heading">${pack.name} · 第 ${this.puzzle.level} 关完成</h3>
-        <p class="win-sub">本关 ${this.puzzle.words.length} 条${pack.unitLabel}已收入「词韵簿」</p>
+        <div class="win-seal">${isDaily ? '阅' : '雅'}</div>
+        <h3 class="win-heading">${headingText}</h3>
+        <p class="win-sub">${subText}</p>
+        ${rewardBadges.length > 0 ? `<div class="win-rewards-row">${rewardBadges.join('')}</div>` : ''}
       </div>
+      ${rankUpHtml}
       <div class="win-words-list">${wordsHtml}</div>
     `;
 
     const nextBtn = this.winModalBackdrop.querySelector<HTMLButtonElement>('[data-action="win-next"]')!;
-    nextBtn.textContent = `进入第 ${this.puzzle.level + 1} 关 →`;
+    nextBtn.textContent = isDaily ? '返回词库关卡 →' : `进入第 ${this.puzzle.level + 1} 关 →`;
     this.winModalBackdrop.classList.add('is-open');
   }
 
@@ -1152,33 +1497,83 @@ export class WordCrossApp {
   }
 
   private renderHeader(): void {
+    const rank = getRankInfo(getTotalClearedCount(this.save));
+    const rankChip = this.root.querySelector<HTMLElement>('[data-role="rank-chip"]');
+    if (rankChip) {
+      rankChip.textContent = rank.current.name;
+      rankChip.dataset.tone = rank.current.tone;
+      rankChip.dataset.tip = rank.next
+        ? `当前文阶「${rank.current.name}」（累计通关 ${rank.totalCleared} 关）· 再通 ${rank.remainingToNext} 关晋升「${rank.next.name}」并赠锦囊+1`
+        : `最高文阶「${rank.current.name}」（累计通关 ${rank.totalCleared} 关）`;
+    }
+
     this.root.querySelectorAll<HTMLButtonElement>('[data-pack]').forEach((btn) => {
-      const active = btn.dataset.pack === this.puzzle.packId;
+      const active = !this.isDailyMode && btn.dataset.pack === this.save.activePackId;
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-selected', String(active));
     });
 
-    const progress = getPackProgress(this.save, this.puzzle.packId);
-    const lvLabel = this.root.querySelector<HTMLElement>('[data-role="level-label"]')!;
-    lvLabel.textContent = `第 ${this.puzzle.level} 关`;
-    const prevBtn = this.root.querySelector<HTMLButtonElement>('[data-action="prev-level"]')!;
-    prevBtn.disabled = this.puzzle.level <= 1;
+    const todayKey = getTodayDateKey();
+    const dailyDone = this.save.daily.completedDates.includes(todayKey);
+    const dailyStreak = computeDailyStreak(this.save.daily.completedDates, todayKey);
+    const dailyBtn = this.root.querySelector<HTMLButtonElement>('[data-action="open-daily"]');
+    const dailyStamp = this.root.querySelector<HTMLElement>('[data-role="daily-stamp"]');
+    if (dailyBtn) {
+      dailyBtn.classList.toggle('is-active', this.isDailyMode);
+      dailyBtn.classList.toggle('is-done', dailyDone);
+      dailyBtn.dataset.tip = dailyDone
+        ? `每日一卷（${formatShortDate(todayKey)}）已阅 · 连续签到 ${dailyStreak} 天`
+        : `每日一卷（${formatShortDate(todayKey)}）：完成即获锦囊+${DAILY_BONUS_HINTS}与墨韵币+${COINS_PER_DAILY}`;
+    }
+    if (dailyStamp) {
+      dailyStamp.hidden = !dailyDone;
+    }
 
-    const nextBtn = this.root.querySelector<HTMLButtonElement>('[data-action="next-level"]')!;
-    const nextWrap = this.root.querySelector<HTMLElement>('[data-role="next-level-wrap"]');
-    const nextLocked = this.puzzle.level >= progress.unlockedLevel;
-    const nextTip = nextLocked ? '通关当前关卡解锁下一关' : '下一关';
-    nextBtn.disabled = nextLocked;
-    nextBtn.dataset.tip = nextTip;
-    nextBtn.setAttribute('aria-label', nextTip);
-    if (nextWrap) {
-      nextWrap.dataset.tip = nextTip;
-      nextWrap.classList.toggle('is-disabled', nextLocked);
+    const levelNav = this.root.querySelector<HTMLElement>('[data-role="level-nav"]');
+    const dailyNav = this.root.querySelector<HTMLElement>('[data-role="daily-nav"]');
+    if (levelNav) levelNav.hidden = this.isDailyMode;
+    if (dailyNav) dailyNav.hidden = !this.isDailyMode;
+
+    if (this.isDailyMode) {
+      const dailyPill = this.root.querySelector<HTMLElement>('[data-role="daily-pill"]');
+      if (dailyPill) {
+        dailyPill.textContent = dailyDone
+          ? `${formatShortDate(this.dailyDateKey)} · 已阅`
+          : `每日一卷 · ${formatShortDate(this.dailyDateKey)}`;
+      }
+    } else {
+      const progress = getPackProgress(this.save, this.puzzle.packId);
+      const lvLabel = this.root.querySelector<HTMLElement>('[data-role="level-label"]')!;
+      lvLabel.textContent = `第 ${this.puzzle.level} 关`;
+      const prevBtn = this.root.querySelector<HTMLButtonElement>('[data-action="prev-level"]')!;
+      prevBtn.disabled = this.puzzle.level <= 1;
+
+      const nextBtn = this.root.querySelector<HTMLButtonElement>('[data-action="next-level"]')!;
+      const nextWrap = this.root.querySelector<HTMLElement>('[data-role="next-level-wrap"]');
+      const nextLocked = this.puzzle.level >= progress.unlockedLevel;
+      const nextTip = nextLocked ? '通关当前关卡解锁下一关' : '下一关';
+      nextBtn.disabled = nextLocked;
+      nextBtn.dataset.tip = nextTip;
+      nextBtn.setAttribute('aria-label', nextTip);
+      if (nextWrap) {
+        nextWrap.dataset.tip = nextTip;
+        nextWrap.classList.toggle('is-disabled', nextLocked);
+      }
     }
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-font]').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.font === this.save.fontSize);
     });
+
+    const fontCycleLabel = this.root.querySelector<HTMLElement>('[data-role="font-cycle-label"]');
+    const fontCycleBtn = this.root.querySelector<HTMLButtonElement>('[data-action="cycle-font"]');
+    if (fontCycleLabel) {
+      fontCycleLabel.textContent =
+        this.save.fontSize === 'normal' ? '标准' : this.save.fontSize === 'large' ? '大字' : '特大';
+    }
+    if (fontCycleBtn) {
+      fontCycleBtn.classList.toggle('is-active', this.save.fontSize !== 'normal');
+    }
 
     const wbCount = this.root.querySelector<HTMLElement>('[data-role="wordbook-count"]')!;
     wbCount.textContent = String(Object.keys(this.save.wordbook).length);
@@ -1229,8 +1624,15 @@ export class WordCrossApp {
 
         if (isSelected) classes.push('is-selected');
         if (this.justPlacedKey === key) classes.push('is-just-placed');
-        if (this.justWrongKey === key) classes.push('is-just-wrong');
-        if (this.justCompletedCellKeys.has(key)) classes.push('is-just-completed');
+        if (this.justHintedKey === key) classes.push('is-just-hinted');
+        if (this.justWrongKeys.has(key)) classes.push('is-just-wrong');
+
+        let styleAttr = '';
+        if (this.justCompletedCellDelays.has(key)) {
+          classes.push('is-just-completed');
+          const delay = this.justCompletedCellDelays.get(key) ?? 0;
+          styleAttr = ` style="--shimmer-delay:${delay}ms"`;
+        }
 
         const dirBadge =
           isSelected && activeWord
@@ -1245,7 +1647,7 @@ export class WordCrossApp {
             : `第${r + 1}行第${c + 1}列，空格`;
 
         parts.push(
-          `<button type="button" class="${classes.join(' ')}" data-cell-key="${key}" aria-label="${ariaLabel}">${placedChar ? escapeHtml(placedChar) : ''}${dirBadge}${wrongDot}</button>`
+          `<button type="button" class="${classes.join(' ')}" data-cell-key="${key}"${styleAttr} aria-label="${ariaLabel}">${placedChar ? escapeHtml(placedChar) : ''}${dirBadge}${wrongDot}</button>`
         );
       }
     }
@@ -1291,7 +1693,7 @@ export class WordCrossApp {
           ? 86
           : 76;
 
-    const cellSize = Math.max(26, Math.min(scaleCap, maxByW, maxByH));
+    const cellSize = Math.max(24, Math.min(scaleCap, maxByW, maxByH));
 
     gridEl.style.setProperty('--cell-size', `${cellSize}px`);
     gridEl.style.setProperty('--cell-gap', `${gap}px`);
@@ -1320,11 +1722,20 @@ export class WordCrossApp {
     const revealBtn = this.root.querySelector<HTMLButtonElement>('[data-action="reveal-word"]')!;
     const clearBtn = this.root.querySelector<HTMLButtonElement>('[data-action="clear-wrong"]')!;
     const resetBtn = this.root.querySelector<HTMLButtonElement>('[data-action="reset-level"]')!;
+    const hintCountEl = this.root.querySelector<HTMLElement>('[data-role="hint-count"]');
+
+    if (hintCountEl) {
+      hintCountEl.textContent = String(this.save.hints);
+      hintCountEl.classList.toggle('is-empty', this.save.hints === 0);
+    }
 
     hintBtn.disabled = done;
     revealBtn.disabled = done;
     clearBtn.disabled = !hasWrong;
     resetBtn.disabled = !hasAnyPlaced;
+
+    hintBtn.dataset.tip = `消耗 ${HINT_CHAR_COST} 枚提示锦囊填入焦点格（余 ${this.save.hints} 枚 · 墨韵币 ${this.save.coins}/${COINS_PER_HINT}）`;
+    revealBtn.dataset.tip = `消耗 ${REVEAL_WORD_COST} 枚提示锦囊揭示当前整词（余 ${this.save.hints} 枚）`;
   }
 }
 
