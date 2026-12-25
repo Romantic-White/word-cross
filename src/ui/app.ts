@@ -34,7 +34,7 @@ import {
 import { sound } from '../audio/sound.ts';
 import { WordbookModal } from './wordbook.ts';
 
-const APP_VERSION = 'v0.1.6';
+const APP_VERSION = 'v0.1.0';
 const DRAG_THRESHOLD_PX = 8;
 
 interface CachedCellRect {
