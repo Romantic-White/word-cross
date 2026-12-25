@@ -17,7 +17,32 @@ import {
 import { sound } from '../audio/sound.ts';
 import { WordbookModal } from './wordbook.ts';
 
-const APP_VERSION = 'v0.1.1';
+const APP_VERSION = 'v0.1.2';
+const DRAG_THRESHOLD_PX = 8;
+
+interface CachedCellRect {
+  key: string;
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+interface ActiveDragState {
+  source: 'tray' | 'board';
+  tileId: string;
+  char: string;
+  fromKey: string | null;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  isTouch: boolean;
+  dragging: boolean;
+  sourceEl: HTMLElement;
+  ghostEl: HTMLDivElement | null;
+  hoveredKey: string | null;
+  editableRects: CachedCellRect[];
+}
 
 export class WordCrossApp {
   private root: HTMLElement;
@@ -29,10 +54,8 @@ export class WordCrossApp {
   private selectedKey: string | null = null;
   /** Preferred direction when selecting intersection cells */
   private activeDir: Direction = 'H';
-  /** Word IDs already completed in this session (for chime & animation delta) */
+  /** Word IDs already completed in this session */
   private completedWordIds = new Set<string>();
-  /** Word currently displayed in the top meaning ribbon */
-  private featuredWord: PlacedWord | null = null;
   /** Transient animation flags */
   private justPlacedKey: string | null = null;
   private justWrongKey: string | null = null;
@@ -40,11 +63,13 @@ export class WordCrossApp {
 
   private wordbookModal!: WordbookModal;
   private winModalBackdrop!: HTMLDivElement;
-  private levelWordsSheetBackdrop!: HTMLDivElement;
   private toastEl!: HTMLDivElement;
   private toastTimer: number | null = null;
   private winModalTimer: number | null = null;
   private placeStepCount = 0;
+
+  private dragState: ActiveDragState | null = null;
+  private suppressClickUntil = 0;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -112,26 +137,17 @@ export class WordCrossApp {
 
       <main class="workspace">
         <section class="stage-column" aria-label="交叉填词盘面">
-          <div class="meaning-ribbon" data-role="meaning-ribbon"></div>
           <div class="board-frame" data-role="board-frame">
             <div class="crossword-grid" data-role="board-grid"></div>
           </div>
         </section>
 
-        <aside class="panel-column" aria-label="题字与助学工具">
+        <aside class="panel-column" aria-label="候选字与工具">
           <section class="panel-card candidate-card">
-            <div class="panel-card-head">
-              <h2 class="panel-card-title">候选题字</h2>
-              <span class="panel-card-meta" data-role="remaining-meta">余 0 字</span>
-            </div>
             <div class="candidate-grid" data-role="candidate-grid"></div>
           </section>
 
           <section class="panel-card tools-card">
-            <div class="panel-card-head desktop-only-head">
-              <h2 class="panel-card-title">助学工具</h2>
-              <span class="panel-card-meta">全程免费</span>
-            </div>
             <div class="tools-grid">
               <button type="button" class="tool-btn is-primary" data-action="hint-char">
                 <span class="tool-icon" aria-hidden="true">✦</span>
@@ -146,11 +162,6 @@ export class WordCrossApp {
                 <span class="tool-label-full">清除错字</span>
                 <span class="tool-label-short">清错字</span>
               </button>
-              <button type="button" class="tool-btn mobile-sheet-trigger" data-action="open-level-words">
-                <span class="tool-icon" aria-hidden="true">▤</span>
-                <span>本关词解</span>
-                <span class="mobile-words-badge" data-role="mobile-words-badge">0/0</span>
-              </button>
               <button type="button" class="tool-btn" data-action="reset-level">
                 <span class="tool-icon" aria-hidden="true">↺</span>
                 <span class="tool-label-full">重置本关</span>
@@ -158,42 +169,12 @@ export class WordCrossApp {
               </button>
             </div>
           </section>
-
-          <section class="panel-card level-words-card">
-            <div class="panel-card-head">
-              <h2 class="panel-card-title">本关词解</h2>
-              <span class="panel-card-meta" data-role="solved-words-meta">0 / 0</span>
-            </div>
-            <div class="level-words-list" data-role="level-words-list"></div>
-          </section>
         </aside>
       </main>
     `;
 
     // Modals & Toast
     this.wordbookModal = new WordbookModal(this.root, () => this.save);
-
-    this.levelWordsSheetBackdrop = document.createElement('div');
-    this.levelWordsSheetBackdrop.className = 'modal-backdrop sheet-backdrop';
-    this.levelWordsSheetBackdrop.setAttribute('role', 'dialog');
-    this.levelWordsSheetBackdrop.setAttribute('aria-modal', 'true');
-    this.levelWordsSheetBackdrop.setAttribute('aria-label', '本关词解');
-    this.levelWordsSheetBackdrop.innerHTML = `
-      <div class="modal-card sheet-card">
-        <div class="modal-header">
-          <h2 class="modal-title">
-            <span class="seal-emblem" style="width:28px;height:28px;font-size:15px;">解</span>
-            本关词解
-            <span class="sheet-progress-pill" data-role="sheet-solved-meta">0 / 0</span>
-          </h2>
-          <button type="button" class="modal-close-btn" data-action="close-level-words" aria-label="关闭本关词解">×</button>
-        </div>
-        <div class="modal-body">
-          <div class="level-words-list" data-role="sheet-level-words-list"></div>
-        </div>
-      </div>
-    `;
-    this.root.appendChild(this.levelWordsSheetBackdrop);
 
     this.winModalBackdrop = document.createElement('div');
     this.winModalBackdrop.className = 'modal-backdrop';
@@ -223,6 +204,52 @@ export class WordCrossApp {
   }
 
   private bindGlobalEvents(): void {
+    // Unified Pointer Down for Click + Drag-and-Drop on candidate tiles and editable placed board tiles
+    this.root.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      if (this.dragState) return;
+      const target = e.target as HTMLElement;
+
+      const candBtn = target.closest<HTMLButtonElement>('[data-tile-id]');
+      if (candBtn && candBtn.dataset.tileId && !candBtn.disabled) {
+        const tileId = candBtn.dataset.tileId;
+        const tile = this.puzzle.candidates.find((t) => t.tileId === tileId);
+        if (!tile) return;
+        const usedIds = new Set(Object.values(this.placements));
+        if (usedIds.has(tileId)) return;
+
+        e.preventDefault();
+        this.startPointerGesture('tray', tileId, tile.char, null, candBtn, e);
+        return;
+      }
+
+      const cellBtn = target.closest<HTMLButtonElement>('[data-cell-key]');
+      if (cellBtn && cellBtn.dataset.cellKey) {
+        const key = cellBtn.dataset.cellKey;
+        const placedTid = this.placements[key];
+        if (placedTid && !this.isCellLocked(key)) {
+          const ch = this.getPlacedChar(key);
+          if (ch) {
+            e.preventDefault();
+            this.startPointerGesture('board', placedTid, ch, key, cellBtn, e);
+          }
+        }
+      }
+    });
+
+    window.addEventListener('pointermove', (e) => {
+      this.handlePointerMove(e);
+    });
+
+    window.addEventListener('pointerup', (e) => {
+      this.handlePointerEnd(e, false);
+    });
+
+    window.addEventListener('pointercancel', (e) => {
+      this.handlePointerEnd(e, true);
+    });
+
+    // Standard click handling for header buttons, tools, empty/prefilled cells, and keyboard-activated tiles
     this.root.addEventListener('click', (e) => {
       const target = e.target as HTMLElement;
 
@@ -240,19 +267,17 @@ export class WordCrossApp {
 
       const cellBtn = target.closest<HTMLButtonElement>('[data-cell-key]');
       if (cellBtn && cellBtn.dataset.cellKey) {
+        // Ignore click synthesized right after pointerup on an unlocked placed cell
+        if (performance.now() < this.suppressClickUntil) return;
         this.handleCellClick(cellBtn.dataset.cellKey);
         return;
       }
 
       const candBtn = target.closest<HTMLButtonElement>('[data-tile-id]');
       if (candBtn && candBtn.dataset.tileId) {
+        // Ignore click synthesized right after pointerup; still allow keyboard Enter/Space clicks
+        if (performance.now() < this.suppressClickUntil) return;
         this.handleCandidateClick(candBtn.dataset.tileId);
-        return;
-      }
-
-      const wordRow = target.closest<HTMLButtonElement>('[data-word-id]');
-      if (wordRow && wordRow.dataset.wordId) {
-        this.handleWordListClick(wordRow.dataset.wordId);
         return;
       }
 
@@ -268,23 +293,15 @@ export class WordCrossApp {
       }
     });
 
-    this.levelWordsSheetBackdrop.addEventListener('click', (e) => {
-      if (e.target === this.levelWordsSheetBackdrop) {
-        this.closeLevelWordsSheet();
-      }
-    });
-
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         if (this.wordbookModal.isOpen()) this.wordbookModal.close();
         if (this.winModalBackdrop.classList.contains('is-open')) this.closeWinModal();
-        if (this.levelWordsSheetBackdrop.classList.contains('is-open')) this.closeLevelWordsSheet();
         return;
       }
       if (
         this.wordbookModal.isOpen() ||
-        this.winModalBackdrop.classList.contains('is-open') ||
-        this.levelWordsSheetBackdrop.classList.contains('is-open')
+        this.winModalBackdrop.classList.contains('is-open')
       ) {
         return;
       }
@@ -312,6 +329,190 @@ export class WordCrossApp {
     });
   }
 
+  /* ==================== 拖拽与点选统一手势 ==================== */
+
+  private startPointerGesture(
+    source: 'tray' | 'board',
+    tileId: string,
+    char: string,
+    fromKey: string | null,
+    sourceEl: HTMLElement,
+    e: PointerEvent
+  ): void {
+    const editableRects: CachedCellRect[] = [];
+    this.root.querySelectorAll<HTMLButtonElement>('[data-cell-key]').forEach((btn) => {
+      const key = btn.dataset.cellKey;
+      if (!key || this.isCellLocked(key)) return;
+      const rect = btn.getBoundingClientRect();
+      editableRects.push({
+        key,
+        left: rect.left,
+        right: rect.right,
+        top: rect.top,
+        bottom: rect.bottom,
+      });
+    });
+
+    this.dragState = {
+      source,
+      tileId,
+      char,
+      fromKey,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      isTouch: e.pointerType === 'touch',
+      dragging: false,
+      sourceEl,
+      ghostEl: null,
+      hoveredKey: null,
+      editableRects,
+    };
+  }
+
+  private getGhostCoords(state: ActiveDragState, clientX: number, clientY: number): { x: number; y: number } {
+    const liftY = state.isTouch ? 48 : 8;
+    return { x: clientX, y: clientY - liftY };
+  }
+
+  private hitTestEditableCell(state: ActiveDragState, x: number, y: number): string | null {
+    const pad = state.isTouch ? 8 : 5;
+    let bestKey: string | null = null;
+    let bestDistSq = Infinity;
+
+    for (const r of state.editableRects) {
+      if (x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad) {
+        const cx = (r.left + r.right) * 0.5;
+        const cy = (r.top + r.bottom) * 0.5;
+        const d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          bestKey = r.key;
+        }
+      }
+    }
+    return bestKey;
+  }
+
+  private setDropHoverHighlight(nextKey: string | null): void {
+    const prevKey = this.dragState?.hoveredKey ?? null;
+    if (prevKey === nextKey) return;
+
+    if (prevKey) {
+      const prevEl = this.root.querySelector<HTMLElement>(`[data-cell-key="${prevKey}"]`);
+      prevEl?.classList.remove('is-drop-target');
+    }
+    if (nextKey) {
+      const nextEl = this.root.querySelector<HTMLElement>(`[data-cell-key="${nextKey}"]`);
+      nextEl?.classList.add('is-drop-target');
+    }
+    if (this.dragState) {
+      this.dragState.hoveredKey = nextKey;
+    }
+  }
+
+  private handlePointerMove(e: PointerEvent): void {
+    const state = this.dragState;
+    if (!state || e.pointerId !== state.pointerId) return;
+
+    const dx = e.clientX - state.startX;
+    const dy = e.clientY - state.startY;
+
+    if (!state.dragging) {
+      if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+
+      state.dragging = true;
+      state.sourceEl.classList.add('is-dragging-source');
+
+      const ghost = document.createElement('div');
+      ghost.className = 'drag-ghost';
+      ghost.textContent = state.char;
+      document.body.appendChild(ghost);
+      state.ghostEl = ghost;
+    }
+
+    const pos = this.getGhostCoords(state, e.clientX, e.clientY);
+    if (state.ghostEl) {
+      state.ghostEl.style.transform = `translate3d(${pos.x}px, ${pos.y}px, 0) translate(-50%, -50%) scale(1.08)`;
+    }
+
+    // Hit test at lifted center on touch (matches visual tile), exact pointer on mouse
+    const hitY = state.isTouch ? pos.y : e.clientY;
+    const hovered = this.hitTestEditableCell(state, pos.x, hitY);
+    this.setDropHoverHighlight(hovered);
+  }
+
+  private handlePointerEnd(e: PointerEvent, cancelled: boolean): void {
+    const state = this.dragState;
+    if (!state || e.pointerId !== state.pointerId) return;
+
+    // Prevent trailing browser click event from firing after pointerup
+    this.suppressClickUntil = performance.now() + 320;
+
+    if (state.ghostEl) {
+      state.ghostEl.remove();
+      state.ghostEl = null;
+    }
+    state.sourceEl.classList.remove('is-dragging-source');
+    this.setDropHoverHighlight(null);
+
+    this.dragState = null;
+
+    if (cancelled) return;
+
+    // Short tap / click (< DRAG_THRESHOLD_PX)
+    if (!state.dragging) {
+      if (state.source === 'tray') {
+        this.handleCandidateClick(state.tileId);
+      } else if (state.fromKey) {
+        this.handleCellClick(state.fromKey);
+      }
+      return;
+    }
+
+    // Drag drop!
+    const pos = this.getGhostCoords(state, e.clientX, e.clientY);
+    const hitY = state.isTouch ? pos.y : e.clientY;
+    const dropKey = this.hitTestEditableCell(state, pos.x, hitY);
+
+    if (dropKey) {
+      this.handleTileDropOnCell(state, dropKey);
+    } else if (state.source === 'board' && state.fromKey) {
+      // Dragged an unlocked placed tile off the board -> return cleanly to candidate tray
+      delete this.placements[state.fromKey];
+      this.selectedKey = state.fromKey;
+      sound.playClear();
+      this.saveCurrentPlacements();
+      this.renderAll();
+    }
+  }
+
+  private handleTileDropOnCell(state: ActiveDragState, dropKey: string): void {
+    if (this.isCellLocked(dropKey)) return;
+
+    if (state.source === 'board' && state.fromKey) {
+      if (dropKey === state.fromKey) return;
+      const existingAtDrop = this.placements[dropKey];
+      delete this.placements[state.fromKey];
+      if (existingAtDrop) {
+        this.placements[state.fromKey] = existingAtDrop;
+      }
+      this.placements[dropKey] = state.tileId;
+    } else {
+      // From tray: replace any unlocked tile at dropKey (old tile returns automatically to tray)
+      this.placements[dropKey] = state.tileId;
+    }
+
+    this.selectedKey = dropKey;
+    const cell = this.puzzle.cells[dropKey];
+    if (cell && cell.wordIds.length === 1) {
+      const w = this.puzzle.words.find((item) => item.id === cell.wordIds[0]);
+      if (w) this.activeDir = w.dir;
+    }
+
+    this.finalizePlacementAt(dropKey, this.getActiveWord());
+  }
+
   private handleAction(action: string): void {
     switch (action) {
       case 'prev-level':
@@ -321,14 +522,7 @@ export class WordCrossApp {
         this.goToLevel(this.puzzle.level + 1);
         break;
       case 'open-wordbook':
-        this.closeLevelWordsSheet();
         this.wordbookModal.open();
-        break;
-      case 'open-level-words':
-        this.openLevelWordsSheet();
-        break;
-      case 'close-level-words':
-        this.closeLevelWordsSheet();
         break;
       case 'toggle-mute':
         this.save.muted = !this.save.muted;
@@ -374,7 +568,6 @@ export class WordCrossApp {
   private goToLevel(targetLevel: number): void {
     if (targetLevel < 1) return;
     const progress = getPackProgress(this.save, this.save.activePackId);
-    // Allow advancing freely into infinite levels (or replaying any earlier level)
     progress.currentLevel = targetLevel;
     if (targetLevel > progress.highestUnlockedLevel) {
       progress.highestUnlockedLevel = targetLevel;
@@ -407,7 +600,6 @@ export class WordCrossApp {
     const level = Math.max(1, progress.currentLevel);
     this.puzzle = generatePuzzle(pack, level);
 
-    // Restore placements only if saved for this exact activeLevel and valid tileIds
     const validTileIds = new Set(this.puzzle.candidates.map((t) => t.tileId));
     const blankSet = new Set(this.puzzle.blankKeys);
     this.placements = {};
@@ -422,12 +614,10 @@ export class WordCrossApp {
     }
 
     this.completedWordIds = new Set<string>();
-    this.featuredWord = null;
     this.justPlacedKey = null;
     this.justWrongKey = null;
     this.justCompletedCellKeys.clear();
 
-    // Sync already completed words
     for (const w of this.puzzle.words) {
       if (this.isWordSolved(w)) {
         this.completedWordIds.add(w.id);
@@ -442,7 +632,6 @@ export class WordCrossApp {
     }
 
     this.renderAll();
-    // Compute board cell size on next frame after DOM settles
     requestAnimationFrame(() => this.updateBoardCellSize());
   }
 
@@ -506,7 +695,6 @@ export class WordCrossApp {
     if (wordsHere.length === 0) return null;
     if (wordsHere.length === 1) return wordsHere[0];
 
-    // Prefer activeDir if that word isn't already solved; otherwise prefer unsolved word
     const byDir = wordsHere.find((w) => w.dir === this.activeDir);
     if (byDir && !this.completedWordIds.has(byDir.id)) return byDir;
     const unsolved = wordsHere.find((w) => !this.completedWordIds.has(w.id));
@@ -514,7 +702,6 @@ export class WordCrossApp {
   }
 
   private findFirstEditableBlank(): string | null {
-    // Prefer empty blank first, then wrong cell
     for (const k of this.puzzle.blankKeys) {
       if (!this.placements[k]) return k;
     }
@@ -526,7 +713,6 @@ export class WordCrossApp {
   }
 
   private advanceSelection(fromKey: string, currentWord: PlacedWord | null): void {
-    // 1. Next empty (or wrong) blank inside currentWord, scanning forward then wrapping
     if (currentWord) {
       const keys = this.getWordCellKeys(currentWord);
       const startIdx = Math.max(0, keys.indexOf(fromKey));
@@ -541,7 +727,6 @@ export class WordCrossApp {
           return;
         }
       }
-      // If no empty cells left in currentWord, check wrong cells in currentWord
       for (let step = 1; step <= keys.length; step++) {
         const k = keys[(startIdx + step) % keys.length];
         const cell = this.puzzle.cells[k];
@@ -554,7 +739,6 @@ export class WordCrossApp {
       }
     }
 
-    // 2. Otherwise jump to next unsolved word's first empty blank
     for (const w of this.puzzle.words) {
       if (this.completedWordIds.has(w.id)) continue;
       for (const k of this.getWordCellKeys(w)) {
@@ -566,7 +750,6 @@ export class WordCrossApp {
       }
     }
 
-    // 3. Fallback to any remaining editable/wrong blank
     const fallback = this.findFirstEditableBlank();
     this.selectedKey = fallback;
     if (fallback) {
@@ -584,18 +767,7 @@ export class WordCrossApp {
     this.justWrongKey = null;
     this.justCompletedCellKeys.clear();
 
-    // Clicking a prefilled or completed-word cell shows its meaning if solved, or selects an unsolved blank in that word
     if (cell.prefilled || this.isCellLocked(key)) {
-      const solvedHere = cell.wordIds
-        .map((wid) => this.puzzle.words.find((w) => w.id === wid)!)
-        .find((w) => w && this.completedWordIds.has(w.id));
-      if (solvedHere) {
-        this.featuredWord = solvedHere;
-        sound.playSelect();
-        this.renderAll();
-        return;
-      }
-      // If prefilled cell belongs to an unsolved word, gently jump selection to that word's first blank
       const unsolvedWord = cell.wordIds
         .map((wid) => this.puzzle.words.find((w) => w.id === wid)!)
         .find((w) => w && !this.completedWordIds.has(w.id));
@@ -606,7 +778,6 @@ export class WordCrossApp {
         if (nextBlank) {
           this.selectedKey = nextBlank;
           this.activeDir = unsolvedWord.dir;
-          this.featuredWord = null;
           sound.playSelect();
           this.renderAll();
         }
@@ -614,20 +785,18 @@ export class WordCrossApp {
       return;
     }
 
-    // Clicking a filled wrong cell clears it immediately back to candidate tray & selects it
+    // Clicking a filled wrong cell clears it back to candidate tray & selects it
     const placedTid = this.placements[key];
     if (placedTid) {
       const placedChar = this.getPlacedChar(key);
       if (placedChar !== cell.solution) {
         delete this.placements[key];
         this.selectedKey = key;
-        this.featuredWord = null;
         sound.playClear();
         this.saveCurrentPlacements();
         this.renderAll();
         return;
       }
-      // Clicking an already-right (unlocked) placed cell lets user toggle direction or remove if clicked again
       if (this.selectedKey === key) {
         delete this.placements[key];
         sound.playClear();
@@ -637,50 +806,20 @@ export class WordCrossApp {
       }
     }
 
-    // Clicking the currently selected intersection cell toggles H <-> V direction
     if (this.selectedKey === key && cell.wordIds.length > 1) {
       this.activeDir = this.activeDir === 'H' ? 'V' : 'H';
-      this.featuredWord = null;
       sound.playSelect();
       this.renderAll();
       return;
     }
 
     this.selectedKey = key;
-    this.featuredWord = null;
     if (cell.wordIds.length === 1) {
       const w = this.puzzle.words.find((item) => item.id === cell.wordIds[0]);
       if (w) this.activeDir = w.dir;
     }
     sound.playSelect();
     this.renderAll();
-  }
-
-  private handleWordListClick(wordId: string): void {
-    const word = this.puzzle.words.find((w) => w.id === wordId);
-    if (!word) return;
-
-    const wasSheetOpen = this.levelWordsSheetBackdrop.classList.contains('is-open');
-
-    if (this.completedWordIds.has(word.id)) {
-      this.featuredWord = word;
-      sound.playSelect();
-      if (wasSheetOpen) this.closeLevelWordsSheet();
-      this.renderAll();
-      return;
-    }
-
-    const blank = this.getWordCellKeys(word).find(
-      (k) => !this.puzzle.cells[k].prefilled && (!this.placements[k] || this.getPlacedChar(k) !== this.puzzle.cells[k].solution)
-    );
-    if (blank) {
-      this.selectedKey = blank;
-      this.activeDir = word.dir;
-      this.featuredWord = null;
-      sound.playSelect();
-      if (wasSheetOpen) this.closeLevelWordsSheet();
-      this.renderAll();
-    }
   }
 
   private handleCandidateClick(tileId: string): void {
@@ -694,10 +833,8 @@ export class WordCrossApp {
     }
     if (!targetKey) return;
 
-    // If the selected cell currently holds a wrong tile, swap it back to tray
     if (this.placements[targetKey]) {
       if (this.getPlacedChar(targetKey) === this.puzzle.cells[targetKey].solution) {
-        // Don't overwrite a right char; advance to next open blank
         const open = this.puzzle.blankKeys.find((k) => !this.placements[k]);
         if (!open) return;
         targetKey = open;
@@ -707,6 +844,10 @@ export class WordCrossApp {
 
     const activeWordBefore = this.getActiveWord();
     this.placements[targetKey] = tileId;
+    this.finalizePlacementAt(targetKey, activeWordBefore);
+  }
+
+  private finalizePlacementAt(targetKey: string, activeWordBefore: PlacedWord | null): void {
     this.justPlacedKey = null;
     this.justWrongKey = null;
     this.justCompletedCellKeys.clear();
@@ -717,7 +858,6 @@ export class WordCrossApp {
     const newlyCompleted = this.checkNewWordCompletions();
 
     if (newlyCompleted.length > 0) {
-      this.featuredWord = newlyCompleted[newlyCompleted.length - 1];
       for (const w of newlyCompleted) {
         for (const k of this.getWordCellKeys(w)) {
           this.justCompletedCellKeys.add(k);
@@ -777,21 +917,18 @@ export class WordCrossApp {
     }, 520);
   }
 
-  /** Find an available (or misplaced-elsewhere) candidate tile matching char */
   private acquireTileForChar(char: string, excludeKey: string): string | null {
     const usedBy = new Map<string, string>();
     for (const [k, tid] of Object.entries(this.placements)) {
       usedBy.set(tid, k);
     }
 
-    // 1. Prefer unused tile in tray
     for (const tile of this.puzzle.candidates) {
       if (tile.char === char && !usedBy.has(tile.tileId)) {
         return tile.tileId;
       }
     }
 
-    // 2. Otherwise reclaim a tile currently sitting in a wrong cell elsewhere
     for (const tile of this.puzzle.candidates) {
       if (tile.char === char) {
         const holder = usedBy.get(tile.tileId);
@@ -825,7 +962,6 @@ export class WordCrossApp {
     const solution = this.puzzle.cells[targetKey].solution;
     const activeWordBefore = this.getActiveWord();
 
-    // Clear existing wrong tile in targetKey first so it returns to tray
     if (this.placements[targetKey]) {
       delete this.placements[targetKey];
     }
@@ -840,7 +976,6 @@ export class WordCrossApp {
 
     const newly = this.checkNewWordCompletions();
     if (newly.length > 0) {
-      this.featuredWord = newly[newly.length - 1];
       for (const w of newly) {
         for (const k of this.getWordCellKeys(w)) this.justCompletedCellKeys.add(k);
       }
@@ -870,7 +1005,6 @@ export class WordCrossApp {
     if (!word) return;
 
     const keys = this.getWordCellKeys(word);
-    // Clear any wrong tiles inside this word first
     for (const k of keys) {
       const cell = this.puzzle.cells[k];
       if (!cell.prefilled && this.placements[k] && this.getPlacedChar(k) !== cell.solution) {
@@ -896,7 +1030,6 @@ export class WordCrossApp {
     for (const w of newly) {
       for (const k of this.getWordCellKeys(w)) this.justCompletedCellKeys.add(k);
     }
-    this.featuredWord = word;
 
     if (this.isPuzzleComplete()) {
       sound.playLevelComplete();
@@ -908,6 +1041,7 @@ export class WordCrossApp {
     this.advanceSelection(keys[keys.length - 1], word);
     this.saveCurrentPlacements();
     this.renderAll();
+    this.showToast(`已揭示「${word.entry.text}」`);
   }
 
   private useClearWrong(): void {
@@ -939,7 +1073,6 @@ export class WordCrossApp {
   private useResetLevel(): void {
     this.placements = {};
     this.completedWordIds.clear();
-    this.featuredWord = null;
     this.justPlacedKey = null;
     this.justWrongKey = null;
     this.justCompletedCellKeys.clear();
@@ -960,7 +1093,7 @@ export class WordCrossApp {
     if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => {
       this.toastEl.classList.remove('is-visible');
-    }, 2000);
+    }, 1800);
   }
 
   private openWinModal(): void {
@@ -987,7 +1120,7 @@ export class WordCrossApp {
       <div class="win-banner">
         <div class="win-seal">雅</div>
         <h3 class="win-heading">${pack.name} · 第 ${this.puzzle.level} 关完成</h3>
-        <p class="win-sub">本关 ${this.puzzle.words.length} 条${pack.unitLabel}已全部收入「词韵簿」</p>
+        <p class="win-sub">本关 ${this.puzzle.words.length} 条${pack.unitLabel}已收入「词韵簿」</p>
       </div>
       <div class="win-words-list">${wordsHtml}</div>
     `;
@@ -1001,131 +1134,40 @@ export class WordCrossApp {
     this.winModalBackdrop.classList.remove('is-open');
   }
 
-  private openLevelWordsSheet(): void {
-    this.renderLevelWordsList();
-    this.levelWordsSheetBackdrop.classList.add('is-open');
-  }
-
-  private closeLevelWordsSheet(): void {
-    this.levelWordsSheetBackdrop.classList.remove('is-open');
-  }
-
   /* ==================== 渲染方法 ==================== */
 
   private renderAll(): void {
     this.renderHeader();
-    this.renderMeaningRibbon();
     this.renderBoard();
     this.renderCandidates();
     this.renderToolsState();
-    this.renderLevelWordsList();
   }
 
   private renderHeader(): void {
-    // Pack tabs
     this.root.querySelectorAll<HTMLButtonElement>('[data-pack]').forEach((btn) => {
       const active = btn.dataset.pack === this.puzzle.packId;
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-selected', String(active));
     });
 
-    // Level indicator
     const lvLabel = this.root.querySelector<HTMLElement>('[data-role="level-label"]')!;
     lvLabel.textContent = `第 ${this.puzzle.level} 关`;
     const prevBtn = this.root.querySelector<HTMLButtonElement>('[data-action="prev-level"]')!;
     prevBtn.disabled = this.puzzle.level <= 1;
 
-    // Font buttons
     this.root.querySelectorAll<HTMLButtonElement>('[data-font]').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.font === this.save.fontSize);
     });
 
-    // Wordbook count
     const wbCount = this.root.querySelector<HTMLElement>('[data-role="wordbook-count"]')!;
     wbCount.textContent = String(Object.keys(this.save.wordbook).length);
 
-    // Mute toggle
     const muteBtn = this.root.querySelector<HTMLButtonElement>('[data-action="toggle-mute"]')!;
     const muteLabel = this.root.querySelector<HTMLElement>('[data-role="mute-label"]')!;
     const muteIcon = this.root.querySelector<HTMLElement>('[data-role="mute-icon"]');
     muteBtn.classList.toggle('is-muted', this.save.muted);
     muteLabel.textContent = this.save.muted ? '静音' : '音效';
     if (muteIcon) muteIcon.textContent = this.save.muted ? '✕' : '♪';
-  }
-
-  private renderMeaningRibbon(): void {
-    const ribbon = this.root.querySelector<HTMLDivElement>('[data-role="meaning-ribbon"]')!;
-    const solvedCount = this.completedWordIds.size;
-    const totalWords = this.puzzle.words.length;
-    const progressHtml = `
-      <div class="progress-chip">
-        <div class="progress-chip-num">${solvedCount} / ${totalWords}</div>
-        <div class="progress-chip-label">已解词条</div>
-      </div>
-    `;
-
-    if (this.featuredWord && this.completedWordIds.has(this.featuredWord.id)) {
-      ribbon.classList.add('is-meaning');
-      const originHtml = this.featuredWord.entry.origin
-        ? `<span class="meaning-origin">${escapeHtml(this.featuredWord.entry.origin)}</span>`
-        : '';
-      ribbon.innerHTML = `
-        <div class="meaning-ribbon-main">
-          <div class="meaning-head">
-            <span class="meaning-word">${escapeHtml(this.featuredWord.entry.text)}</span>
-            <span class="meaning-badge">已解 · 收入词韵簿</span>
-            ${originHtml}
-          </div>
-          <p class="meaning-desc">${escapeHtml(this.featuredWord.entry.meaning)}</p>
-        </div>
-        ${progressHtml}
-      `;
-      return;
-    }
-
-    ribbon.classList.remove('is-meaning');
-    const activeWord = this.getActiveWord();
-    if (activeWord) {
-      const dirLabel = activeWord.dir === 'H' ? '横向' : '纵向';
-      const unit = activeWord.packId === 'poetry' ? '诗词名句' : '成语';
-      const keys = this.getWordCellKeys(activeWord);
-      const remaining = keys.filter(
-        (k) => !this.puzzle.cells[k].prefilled && this.getPlacedChar(k) !== this.puzzle.cells[k].solution
-      ).length;
-      const isIntersection =
-        this.selectedKey !== null && this.puzzle.cells[this.selectedKey].wordIds.length > 1;
-      const isMobileLayout = window.innerWidth <= 860 || (window.innerWidth <= 1024 && window.innerHeight > window.innerWidth);
-      const tip = isMobileLayout
-        ? isIntersection
-          ? '交汇格再点可换方向 · 点下方题字自动跳下一格'
-          : '点选下方「候选题字」填入 · 错字轻点即可退回'
-        : isIntersection
-          ? '当前为交汇格，再次点击此格可切换横/纵方向；点击右侧「候选题字」即可填入并自动跳下一格。'
-          : '点击右侧「候选题字」填入当前选中格，填后自动跳至下一空格；错字轻点即可退回。';
-
-      ribbon.innerHTML = `
-        <div class="meaning-ribbon-main">
-          <div class="prompt-title">
-            <span class="prompt-pill">${dirLabel} · ${activeWord.length}字${unit}</span>
-            <span>本条尚余 ${remaining} 个待填字</span>
-          </div>
-          <p class="prompt-sub">${tip}</p>
-        </div>
-        ${progressHtml}
-      `;
-    } else {
-      const pack = getWordPack(this.puzzle.packId);
-      ribbon.innerHTML = `
-        <div class="meaning-ribbon-main">
-          <div class="prompt-title">
-            <span class="prompt-pill">${pack.name} · 第 ${this.puzzle.level} 关</span>
-            <span>本关已全部解出，点击任意已解词格可温习释义</span>
-          </div>
-          <p class="prompt-sub">${escapeHtml(pack.description)}</p>
-        </div>
-        ${progressHtml}
-      `;
-    }
   }
 
   private renderBoard(): void {
@@ -1157,10 +1199,10 @@ export class WordCrossApp {
         let isWrong = false;
         if (!cell.prefilled && placedChar !== null) {
           if (placedChar === cell.solution) {
-            if (!inCompleted) classes.push('is-filled-correct');
+            if (!inCompleted) classes.push('is-filled-correct', 'is-draggable-cell');
           } else {
             isWrong = true;
-            classes.push('is-filled-wrong');
+            classes.push('is-filled-wrong', 'is-draggable-cell');
           }
         }
 
@@ -1210,25 +1252,25 @@ export class WordCrossApp {
         ? 3
         : 4
       : maxDim >= 9
-        ? 4
-        : 6;
+        ? 5
+        : 7;
 
     const maxByW = Math.floor((availW - gap * (this.puzzle.cols - 1)) / this.puzzle.cols);
     const maxByH = Math.floor((availH - gap * (this.puzzle.rows - 1)) / this.puzzle.rows);
 
     const scaleCap = isCompactViewport
       ? this.save.fontSize === 'xlarge'
-        ? 72
+        ? 78
         : this.save.fontSize === 'large'
-          ? 66
-          : 60
+          ? 72
+          : 64
       : this.save.fontSize === 'xlarge'
-        ? 84
+        ? 94
         : this.save.fontSize === 'large'
-          ? 76
-          : 68;
+          ? 86
+          : 76;
 
-    const cellSize = Math.max(24, Math.min(scaleCap, maxByW, maxByH));
+    const cellSize = Math.max(26, Math.min(scaleCap, maxByW, maxByH));
 
     gridEl.style.setProperty('--cell-size', `${cellSize}px`);
     gridEl.style.setProperty('--cell-gap', `${gap}px`);
@@ -1236,11 +1278,7 @@ export class WordCrossApp {
 
   private renderCandidates(): void {
     const gridEl = this.root.querySelector<HTMLDivElement>('[data-role="candidate-grid"]')!;
-    const metaEl = this.root.querySelector<HTMLElement>('[data-role="remaining-meta"]')!;
     const usedIds = new Set(Object.values(this.placements));
-    const remaining = this.puzzle.candidates.length - usedIds.size;
-
-    metaEl.textContent = remaining === 0 ? '已全部填入' : `余 ${remaining} 字`;
 
     gridEl.innerHTML = this.puzzle.candidates
       .map((tile) => {
@@ -1266,74 +1304,6 @@ export class WordCrossApp {
     revealBtn.disabled = done;
     clearBtn.disabled = !hasWrong;
     resetBtn.disabled = !hasAnyPlaced;
-  }
-
-  private renderLevelWordsList(): void {
-    const listEl = this.root.querySelector<HTMLDivElement>('[data-role="level-words-list"]')!;
-    const sheetListEl = this.levelWordsSheetBackdrop.querySelector<HTMLDivElement>('[data-role="sheet-level-words-list"]')!;
-    const metaEl = this.root.querySelector<HTMLElement>('[data-role="solved-words-meta"]')!;
-    const sheetMetaEl = this.levelWordsSheetBackdrop.querySelector<HTMLElement>('[data-role="sheet-solved-meta"]')!;
-    const mobileBadgeEl = this.root.querySelector<HTMLElement>('[data-role="mobile-words-badge"]');
-
-    const summary = `${this.completedWordIds.size} / ${this.puzzle.words.length}`;
-    metaEl.textContent = summary;
-    sheetMetaEl.textContent = summary;
-    if (mobileBadgeEl) {
-      mobileBadgeEl.textContent = `${this.completedWordIds.size}/${this.puzzle.words.length}`;
-    }
-
-    const activeWord = this.getActiveWord();
-
-    // Show solved words first, then remaining unsolved words
-    const sorted = [...this.puzzle.words].sort((a, b) => {
-      const sa = this.completedWordIds.has(a.id) ? 0 : 1;
-      const sb = this.completedWordIds.has(b.id) ? 0 : 1;
-      return sa - sb;
-    });
-
-    const html = sorted
-      .map((w) => {
-        const solved = this.completedWordIds.has(w.id);
-        const isActive = activeWord?.id === w.id;
-        const dirTag = w.dir === 'H' ? '横' : '纵';
-
-        if (solved) {
-          const origin = w.entry.origin ? ` · ${escapeHtml(w.entry.origin)}` : '';
-          return `
-            <button type="button" class="level-word-item is-solved" data-word-id="${w.id}">
-              <div class="level-word-top">
-                <span class="level-word-text">${escapeHtml(w.entry.text)}</span>
-                <span class="level-word-meta">${dirTag}${origin}</span>
-              </div>
-              <p class="level-word-meaning">${escapeHtml(w.entry.meaning)}</p>
-            </button>
-          `;
-        }
-
-        // Build partially revealed pattern for unsolved word (prefilled + correctly placed chars)
-        const pattern = this.getWordCellKeys(w)
-          .map((k) => {
-            const cell = this.puzzle.cells[k];
-            if (cell.prefilled) return cell.solution;
-            const ch = this.getPlacedChar(k);
-            return ch && ch === cell.solution ? ch : '□';
-          })
-          .join('');
-
-        const metaText = w.entry.origin ? `${dirTag} · ${escapeHtml(w.entry.origin)}` : `${dirTag} · ${w.length}字`;
-        return `
-          <button type="button" class="level-word-item ${isActive ? 'is-active' : ''}" data-word-id="${w.id}">
-            <div class="level-word-top">
-              <span class="level-word-masked">${escapeHtml(pattern)}</span>
-              <span class="level-word-meta">${metaText}</span>
-            </div>
-          </button>
-        `;
-      })
-      .join('');
-
-    listEl.innerHTML = html;
-    sheetListEl.innerHTML = html;
   }
 }
 
