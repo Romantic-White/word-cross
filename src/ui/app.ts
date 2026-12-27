@@ -34,6 +34,7 @@ import {
 import { sound } from '../audio/sound.ts';
 import { WordbookModal } from './wordbook.ts';
 import { SaveManagerModal } from './saveModal.ts';
+import { RankModal } from './rankModal.ts';
 
 const APP_VERSION = 'v0.1.1';
 const DRAG_THRESHOLD_PX = 8;
@@ -98,6 +99,7 @@ export class WordCrossApp {
 
   private wordbookModal!: WordbookModal;
   private saveModal!: SaveManagerModal;
+  private rankModal!: RankModal;
   private winModalBackdrop!: HTMLDivElement;
   private resetModalBackdrop!: HTMLDivElement;
   private toastEl!: HTMLDivElement;
@@ -107,6 +109,8 @@ export class WordCrossApp {
   private lastRefillAnchor = Date.now();
   private placeStepCount = 0;
   private lastCompletion: CompletionSummary | null = null;
+  private inspectedSolvedWordId: string | null = null;
+  private placementHistory: string[] = [];
 
   private dragState: ActiveDragState | null = null;
   private suppressClickUntil = 0;
@@ -132,6 +136,13 @@ export class WordCrossApp {
       )
       .join('');
 
+    const landscapePackTabsHtml = packs
+      .map(
+        (p) =>
+          `<button type="button" class="ls-pack-tab" data-pack="${p.id}" role="tab">${p.shortName}</button>`
+      )
+      .join('');
+
     this.root.innerHTML = `
       <header class="topbar">
         <div class="topbar-inner">
@@ -140,8 +151,8 @@ export class WordCrossApp {
               <div class="seal-emblem" aria-hidden="true">墨</div>
               <div class="brand-titles">
                 <h1 class="brand-name">墨韵填词</h1>
-                <span class="version-badge">${APP_VERSION}</span>
-                <span class="rank-seal-chip" data-role="rank-chip" data-tone="ink" data-tip="文阶成长">白衣</span>
+                <span class="version-badge tnum">${APP_VERSION}</span>
+                <button type="button" class="rank-seal-chip" data-action="open-rank" data-role="rank-chip" data-tone="ink" data-tip="文阶雅录：点击查看晋升进度">白衣</button>
               </div>
             </div>
             <nav class="pack-tabs" role="tablist" aria-label="选择题材词库">
@@ -152,14 +163,14 @@ export class WordCrossApp {
           <div class="controls-group">
             <div class="level-nav" data-role="level-nav" aria-label="关卡切换">
               <button type="button" class="level-step-btn" data-action="prev-level" data-tip="上一关" aria-label="上一关">‹</button>
-              <span class="level-pill" data-role="level-label">第 1 关</span>
+              <span class="level-pill tnum" data-role="level-label">第 1 关</span>
               <span class="level-step-wrap" data-role="next-level-wrap" data-tip="通关当前关卡解锁下一关">
                 <button type="button" class="level-step-btn" data-action="next-level" data-tip="通关当前关卡解锁下一关" aria-label="通关当前关卡解锁下一关">›</button>
               </span>
             </div>
 
             <div class="daily-nav" data-role="daily-nav" hidden>
-              <span class="daily-pill" data-role="daily-pill">每日一卷</span>
+              <span class="daily-pill tnum" data-role="daily-pill">每日一卷</span>
               <button type="button" class="daily-back-btn" data-action="exit-daily" data-tip="返回常规词库关卡">返回</button>
             </div>
 
@@ -182,7 +193,7 @@ export class WordCrossApp {
 
               <button type="button" class="header-action-btn wordbook-btn" data-action="open-wordbook" data-tip="墨香词簿：查阅已收录成语、诗词与格言">
                 <span>词簿</span>
-                <span class="wordbook-count" data-role="wordbook-count">0</span>
+                <span class="wordbook-count tnum" data-role="wordbook-count">0</span>
               </button>
 
               <button type="button" class="header-action-btn save-btn" data-action="open-save" data-tip="存档管理：复制存档码或导入导出本地进度">
@@ -200,12 +211,39 @@ export class WordCrossApp {
 
       <main class="workspace">
         <section class="stage-column" aria-label="交叉填词盘面">
+          <div class="landscape-status-bar" data-role="landscape-status-bar" aria-label="横屏快捷状态栏">
+            <div class="ls-left-group">
+              <span class="ls-seal" aria-hidden="true">墨</span>
+              <div class="ls-pack-tabs" role="tablist" aria-label="横屏词库切换">
+                ${landscapePackTabsHtml}
+              </div>
+            </div>
+            <div class="ls-right-group">
+              <div class="ls-level-nav" data-role="ls-level-nav">
+                <button type="button" class="ls-step-btn" data-action="prev-level" aria-label="上一关">‹</button>
+                <span class="ls-level-pill tnum" data-role="ls-level-label">第1关</span>
+                <button type="button" class="ls-step-btn" data-action="next-level" aria-label="下一关">›</button>
+              </div>
+              <div class="ls-daily-nav" data-role="ls-daily-nav" hidden>
+                <span class="ls-daily-pill tnum" data-role="ls-daily-pill">每日</span>
+                <button type="button" class="ls-mini-btn" data-action="exit-daily">返回</button>
+              </div>
+              <span class="ls-progress-pill tnum" data-role="ls-progress-pill">0/0</span>
+              <button type="button" class="ls-mini-btn" data-action="open-daily" data-role="ls-daily-btn">每日</button>
+              <button type="button" class="ls-mini-btn" data-action="reset-level" data-role="ls-reset-btn" aria-label="重置本关">重玩</button>
+              <button type="button" class="ls-mini-btn" data-action="open-save" aria-label="存档">档</button>
+              <button type="button" class="ls-mini-btn" data-action="toggle-mute" data-role="ls-mute-btn" aria-label="音效">♪</button>
+            </div>
+          </div>
+
           <div class="board-frame" data-role="board-frame">
             <div class="crossword-grid" data-role="board-grid"></div>
           </div>
         </section>
 
-        <aside class="panel-column" aria-label="候选字与工具">
+        <aside class="panel-column" aria-label="词条线索、候选字与工具">
+          <section class="panel-card clue-card" data-role="clue-card" aria-live="polite"></section>
+
           <section class="panel-card candidate-card">
             <div class="candidate-grid" data-role="candidate-grid"></div>
           </section>
@@ -215,22 +253,31 @@ export class WordCrossApp {
               <button type="button" class="tool-btn is-primary" data-action="hint-char" data-tip="消耗 1 枚提示锦囊，精准填入当前焦点格">
                 <span class="tool-icon" aria-hidden="true">✦</span>
                 <span>提示</span>
-                <span class="hint-badge" data-role="hint-count">5</span>
+                <span class="hint-badge tnum" data-role="hint-count">5</span>
               </button>
-              <button type="button" class="tool-btn is-primary" data-action="reveal-word" data-tip="消耗 2 枚提示锦囊，揭示当前完整词条">
+              <button type="button" class="tool-btn is-primary is-standard-only" data-action="reveal-word" data-tip="消耗 2 枚提示锦囊，揭示当前完整词条">
                 <span class="tool-icon" aria-hidden="true">❖</span>
                 <span class="tool-label-full">揭示整词</span>
                 <span class="tool-label-short">整词</span>
               </button>
-              <button type="button" class="tool-btn is-warn" data-action="clear-wrong" data-tip="一键退回盘面上所有填错的汉字">
+              <button type="button" class="tool-btn is-warn" data-action="clear-wrong" data-tip="退回错字；若无错字则撤回最近填入的一字">
                 <span class="tool-icon" aria-hidden="true">⌫</span>
                 <span class="tool-label-full">清除错字</span>
-                <span class="tool-label-short">清错</span>
+                <span class="tool-label-short">撤回</span>
               </button>
-              <button type="button" class="tool-btn" data-action="reset-level" data-tip="清空本关已填汉字重新作答">
+              <button type="button" class="tool-btn is-standard-only" data-action="reset-level" data-tip="清空本关已填汉字重新作答">
                 <span class="tool-icon" aria-hidden="true">↺</span>
                 <span class="tool-label-full">重置本关</span>
                 <span class="tool-label-short">重玩</span>
+              </button>
+              <button type="button" class="tool-btn is-landscape-only" data-action="open-wordbook" data-tip="查阅墨香词簿">
+                <span class="tool-icon" aria-hidden="true">典</span>
+                <span>词簿</span>
+                <span class="wordbook-count tnum" data-role="ls-wordbook-count">0</span>
+              </button>
+              <button type="button" class="tool-btn is-landscape-only is-rank-btn" data-action="open-rank" data-tip="查看文阶雅录">
+                <span class="tool-icon" aria-hidden="true">阶</span>
+                <span data-role="ls-rank-label">文阶</span>
               </button>
             </div>
           </section>
@@ -240,6 +287,7 @@ export class WordCrossApp {
 
     // Modals & Toast
     this.wordbookModal = new WordbookModal(this.root, () => this.save);
+    this.rankModal = new RankModal(this.root, () => this.save);
     this.saveModal = new SaveManagerModal(
       this.root,
       () => this.save,
@@ -416,6 +464,7 @@ export class WordCrossApp {
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         if (this.saveModal.isOpen()) this.saveModal.close();
+        if (this.rankModal.isOpen()) this.rankModal.close();
         if (this.resetModalBackdrop.classList.contains('is-open')) this.closeResetModal();
         if (this.wordbookModal.isOpen()) this.wordbookModal.close();
         if (this.winModalBackdrop.classList.contains('is-open')) this.closeWinModal();
@@ -423,6 +472,7 @@ export class WordCrossApp {
       }
       if (
         this.saveModal.isOpen() ||
+        this.rankModal.isOpen() ||
         this.wordbookModal.isOpen() ||
         this.winModalBackdrop.classList.contains('is-open') ||
         this.resetModalBackdrop.classList.contains('is-open')
@@ -456,6 +506,9 @@ export class WordCrossApp {
     }
 
     window.addEventListener('resize', scheduleBoardResize);
+    window.addEventListener('orientationchange', () => {
+      window.setTimeout(scheduleBoardResize, 80);
+    });
   }
 
   /* ==================== 拖拽与点选统一手势 ==================== */
@@ -656,6 +709,9 @@ export class WordCrossApp {
       case 'open-wordbook':
         this.wordbookModal.open();
         break;
+      case 'open-rank':
+        this.rankModal.open();
+        break;
       case 'open-save':
         this.saveModal.open();
         break;
@@ -713,6 +769,9 @@ export class WordCrossApp {
     this.closeResetModal();
     if (this.wordbookModal.isOpen()) {
       this.wordbookModal.close();
+    }
+    if (this.rankModal.isOpen()) {
+      this.rankModal.close();
     }
     this.loadCurrentLevel();
     this.showToast('存档已导入并立即生效');
@@ -834,6 +893,8 @@ export class WordCrossApp {
     this.justWrongKeys.clear();
     this.justCompletedCellDelays.clear();
     this.lastCompletion = null;
+    this.inspectedSolvedWordId = null;
+    this.placementHistory = Object.keys(this.placements);
 
     for (const w of this.puzzle.words) {
       if (this.isWordSolved(w)) {
@@ -1002,9 +1063,18 @@ export class WordCrossApp {
     this.justCompletedCellDelays.clear();
 
     if (cell.prefilled || this.isCellLocked(key)) {
+      const solvedWord = cell.wordIds
+        .map((wid) => this.puzzle.words.find((w) => w.id === wid)!)
+        .find((w) => w && this.completedWordIds.has(w.id));
       const unsolvedWord = cell.wordIds
         .map((wid) => this.puzzle.words.find((w) => w.id === wid)!)
         .find((w) => w && !this.completedWordIds.has(w.id));
+      if (solvedWord && (!unsolvedWord || this.isCellInCompletedWord(key))) {
+        this.inspectedSolvedWordId = solvedWord.id;
+        sound.playSelect();
+        this.renderClueCard();
+        if (!unsolvedWord) return;
+      }
       if (unsolvedWord) {
         const nextBlank = this.getWordCellKeys(unsolvedWord).find(
           (k) => !this.puzzle.cells[k].prefilled && !this.placements[k]
@@ -1012,12 +1082,15 @@ export class WordCrossApp {
         if (nextBlank) {
           this.selectedKey = nextBlank;
           this.activeDir = unsolvedWord.dir;
+          if (!solvedWord) this.inspectedSolvedWordId = null;
           sound.playSelect();
           this.renderAll();
         }
       }
       return;
     }
+
+    this.inspectedSolvedWordId = null;
 
     // Clicking a filled wrong cell clears it back to candidate tray & selects it
     const placedTid = this.placements[key];
@@ -1100,12 +1173,16 @@ export class WordCrossApp {
     this.justWrongKeys.clear();
     this.justCompletedCellDelays.clear();
 
+    this.placementHistory = this.placementHistory.filter((k) => k !== targetKey);
+    this.placementHistory.push(targetKey);
+
     const placedChar = this.getPlacedChar(targetKey);
     const isCorrect = placedChar === this.puzzle.cells[targetKey].solution;
 
     const newlyCompleted = this.checkNewWordCompletions();
 
     if (newlyCompleted.length > 0) {
+      this.inspectedSolvedWordId = newlyCompleted[0].id;
       this.recordShimmerDelays(newlyCompleted);
       if (this.isPuzzleComplete()) {
         this.onLevelCompleted();
@@ -1298,6 +1375,8 @@ export class WordCrossApp {
     }
 
     this.placements[targetKey] = tid;
+    this.placementHistory = this.placementHistory.filter((k) => k !== targetKey);
+    this.placementHistory.push(targetKey);
     this.justPlacedKey = targetKey;
     this.justHintedKey = targetKey;
     this.justWrongKeys.clear();
@@ -1305,6 +1384,7 @@ export class WordCrossApp {
 
     const newly = this.checkNewWordCompletions();
     if (newly.length > 0) {
+      this.inspectedSolvedWordId = newly[0].id;
       this.recordShimmerDelays(newly);
       if (this.isPuzzleComplete()) {
         this.onLevelCompleted();
@@ -1364,6 +1444,9 @@ export class WordCrossApp {
     this.justCompletedCellDelays.clear();
 
     const newly = this.checkNewWordCompletions();
+    if (newly.length > 0) {
+      this.inspectedSolvedWordId = newly[0].id;
+    }
     this.recordShimmerDelays(newly);
 
     if (this.isPuzzleComplete()) {
@@ -1385,23 +1468,41 @@ export class WordCrossApp {
       if (this.placements[k] && !this.isCellLocked(k)) {
         if (this.getPlacedChar(k) !== this.puzzle.cells[k].solution) {
           delete this.placements[k];
+          this.placementHistory = this.placementHistory.filter((item) => item !== k);
           if (!firstCleared) firstCleared = k;
           cleared++;
         }
       }
     }
 
-    if (cleared === 0) {
-      this.showToast('当前盘面没有错字');
+    if (cleared > 0) {
+      if (firstCleared) this.selectedKey = firstCleared;
+      this.justWrongKeys.clear();
+      this.inspectedSolvedWordId = null;
+      sound.playClear();
+      this.saveCurrentPlacements();
+      this.renderAll();
+      this.showToast(`已退回 ${cleared} 个错字`);
       return;
     }
 
-    if (firstCleared) this.selectedKey = firstCleared;
-    this.justWrongKeys.clear();
-    sound.playClear();
-    this.saveCurrentPlacements();
-    this.renderAll();
-    this.showToast(`已退回 ${cleared} 个错字`);
+    // No wrong tiles -> undo the most recently placed unlocked tile
+    for (let i = this.placementHistory.length - 1; i >= 0; i--) {
+      const k = this.placementHistory[i];
+      if (this.placements[k] && !this.isCellLocked(k)) {
+        delete this.placements[k];
+        this.placementHistory.splice(i, 1);
+        this.selectedKey = k;
+        this.inspectedSolvedWordId = null;
+        sound.playClear();
+        this.saveCurrentPlacements();
+        this.renderAll();
+        this.showToast('已撤回最近填入的一字');
+        return;
+      }
+    }
+
+    this.showToast('当前盘面没有可撤回的字');
   }
 
   private openResetModal(): void {
@@ -1415,6 +1516,8 @@ export class WordCrossApp {
 
   private useResetLevel(): void {
     this.placements = {};
+    this.placementHistory = [];
+    this.inspectedSolvedWordId = null;
     this.completedWordIds.clear();
     this.justPlacedKey = null;
     this.justHintedKey = null;
@@ -1450,16 +1553,29 @@ export class WordCrossApp {
     const body = this.winModalBackdrop.querySelector<HTMLDivElement>('[data-role="win-body"]')!;
     const wordsHtml = this.puzzle.words
       .map((w) => {
-        const origin = w.entry.origin
-          ? `<span class="meaning-origin"> · ${escapeHtml(w.entry.origin)}</span>`
+        const catInfo = getCategoryBadgeInfo(w.packId);
+        const originRow = w.entry.origin
+          ? `<div class="structured-row">
+              <span class="row-label-pill is-gold">出处</span>
+              <span class="row-text is-origin">${escapeHtml(w.entry.origin)}</span>
+            </div>`
           : '';
         return `
           <div class="level-word-item is-solved">
             <div class="level-word-top">
-              <span class="level-word-text">${escapeHtml(w.entry.text)}${origin}</span>
-              <span class="level-word-meta">${w.dir === 'H' ? '横' : '纵'}</span>
+              <span class="level-word-text">${escapeHtml(w.entry.text)}</span>
+              <div class="level-word-badges">
+                <span class="wordbook-entry-tag is-${catInfo.tone}">${catInfo.label}</span>
+                <span class="level-word-meta">${w.dir === 'H' ? '横向' : '纵向'}</span>
+              </div>
             </div>
-            <p class="level-word-meaning">${escapeHtml(w.entry.meaning)}</p>
+            <div class="structured-rows">
+              <div class="structured-row">
+                <span class="row-label-pill is-jade">释义</span>
+                <span class="row-text">${escapeHtml(w.entry.meaning)}</span>
+              </div>
+              ${originRow}
+            </div>
           </div>
         `;
       })
@@ -1467,16 +1583,16 @@ export class WordCrossApp {
 
     const rewardBadges: string[] = [];
     if (summary && summary.coinsEarned > 0) {
-      rewardBadges.push(`<span class="win-reward-chip">墨韵币 +${summary.coinsEarned}（${this.save.coins}/${COINS_PER_HINT}）</span>`);
+      rewardBadges.push(`<span class="win-reward-chip tnum">墨韵币 +${summary.coinsEarned}（${this.save.coins}/${COINS_PER_HINT}）</span>`);
     }
     if (summary && summary.dailyHints > 0) {
-      rewardBadges.push(`<span class="win-reward-chip is-gold">每日锦囊 +${summary.dailyHints}</span>`);
+      rewardBadges.push(`<span class="win-reward-chip is-gold tnum">每日锦囊 +${summary.dailyHints}</span>`);
     }
     if (summary && summary.coinConvertedHints > 0) {
-      rewardBadges.push(`<span class="win-reward-chip is-gold">满币兑换锦囊 +${summary.coinConvertedHints}</span>`);
+      rewardBadges.push(`<span class="win-reward-chip is-gold tnum">满币兑换锦囊 +${summary.coinConvertedHints}</span>`);
     }
     if (isDaily) {
-      rewardBadges.push(`<span class="win-reward-chip is-seal">已阅 · 连签 ${this.save.daily.streak} 天</span>`);
+      rewardBadges.push(`<span class="win-reward-chip is-seal tnum">已阅 · 连签 ${this.save.daily.streak} 天</span>`);
     }
 
     const rankUpHtml =
@@ -1523,6 +1639,7 @@ export class WordCrossApp {
 
   private renderAll(): void {
     this.renderHeader();
+    this.renderClueCard();
     this.renderBoard();
     this.renderCandidates();
     this.renderToolsState();
@@ -1535,8 +1652,13 @@ export class WordCrossApp {
       rankChip.textContent = rank.current.name;
       rankChip.dataset.tone = rank.current.tone;
       rankChip.dataset.tip = rank.next
-        ? `当前文阶「${rank.current.name}」（累计通关 ${rank.totalCleared} 关）· 再通 ${rank.remainingToNext} 关晋升「${rank.next.name}」并赠锦囊+1`
-        : `最高文阶「${rank.current.name}」（累计通关 ${rank.totalCleared} 关）`;
+        ? `当前文阶 · ${rank.current.name}（累计 ${rank.totalCleared} 关）\n再通 ${rank.remainingToNext} 关晋升「${rank.next.name}」并赠锦囊 +1\n点击查看文阶雅录`
+        : `最高文阶 · ${rank.current.name}（累计 ${rank.totalCleared} 关）\n点击查看文阶雅录`;
+    }
+
+    const lsRankLabel = this.root.querySelector<HTMLElement>('[data-role="ls-rank-label"]');
+    if (lsRankLabel) {
+      lsRankLabel.textContent = rank.current.name;
     }
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-pack]').forEach((btn) => {
@@ -1608,7 +1730,10 @@ export class WordCrossApp {
     }
 
     const wbCount = this.root.querySelector<HTMLElement>('[data-role="wordbook-count"]')!;
-    wbCount.textContent = String(Object.keys(this.save.wordbook).length);
+    const wbTotalStr = String(Object.keys(this.save.wordbook).length);
+    wbCount.textContent = wbTotalStr;
+    const lsWbCount = this.root.querySelector<HTMLElement>('[data-role="ls-wordbook-count"]');
+    if (lsWbCount) lsWbCount.textContent = wbTotalStr;
 
     const muteBtn = this.root.querySelector<HTMLButtonElement>('[data-action="toggle-mute"]')!;
     const muteLabel = this.root.querySelector<HTMLElement>('[data-role="mute-label"]')!;
@@ -1616,6 +1741,141 @@ export class WordCrossApp {
     muteBtn.classList.toggle('is-muted', this.save.muted);
     muteLabel.textContent = this.save.muted ? '静音' : '音效';
     if (muteIcon) muteIcon.textContent = this.save.muted ? '✕' : '♪';
+
+    // Sync compact landscape status bar
+    const lsLevelNav = this.root.querySelector<HTMLElement>('[data-role="ls-level-nav"]');
+    const lsDailyNav = this.root.querySelector<HTMLElement>('[data-role="ls-daily-nav"]');
+    const lsDailyBtn = this.root.querySelector<HTMLButtonElement>('[data-role="ls-daily-btn"]');
+    const lsProgress = this.root.querySelector<HTMLElement>('[data-role="ls-progress-pill"]');
+    const lsMuteBtn = this.root.querySelector<HTMLButtonElement>('[data-role="ls-mute-btn"]');
+    if (lsLevelNav) lsLevelNav.hidden = this.isDailyMode;
+    if (lsDailyNav) lsDailyNav.hidden = !this.isDailyMode;
+    if (lsDailyBtn) {
+      lsDailyBtn.classList.toggle('is-active', this.isDailyMode);
+      lsDailyBtn.classList.toggle('is-done', dailyDone);
+      lsDailyBtn.textContent = dailyDone ? '已阅' : '每日';
+    }
+    if (lsProgress) {
+      lsProgress.textContent = `${this.completedWordIds.size}/${this.puzzle.words.length}词`;
+    }
+    if (lsMuteBtn) {
+      lsMuteBtn.textContent = this.save.muted ? '✕' : '♪';
+      lsMuteBtn.classList.toggle('is-muted', this.save.muted);
+    }
+    if (this.isDailyMode) {
+      const lsDailyPill = this.root.querySelector<HTMLElement>('[data-role="ls-daily-pill"]');
+      if (lsDailyPill) lsDailyPill.textContent = formatShortDate(this.dailyDateKey);
+    } else {
+      const progress = getPackProgress(this.save, this.puzzle.packId);
+      const lsLvLabel = this.root.querySelector<HTMLElement>('[data-role="ls-level-label"]');
+      if (lsLvLabel) lsLvLabel.textContent = `第${this.puzzle.level}关`;
+      const lsPrev = lsLevelNav?.querySelector<HTMLButtonElement>('[data-action="prev-level"]');
+      const lsNext = lsLevelNav?.querySelector<HTMLButtonElement>('[data-action="next-level"]');
+      if (lsPrev) lsPrev.disabled = this.puzzle.level <= 1;
+      if (lsNext) lsNext.disabled = this.puzzle.level >= progress.unlockedLevel;
+    }
+  }
+
+  private renderClueCard(): void {
+    const card = this.root.querySelector<HTMLElement>('[data-role="clue-card"]');
+    if (!card || !this.puzzle) return;
+
+    const solvedCount = this.completedWordIds.size;
+    const totalWords = this.puzzle.words.length;
+
+    const inspectedWord = this.inspectedSolvedWordId
+      ? this.puzzle.words.find((w) => w.id === this.inspectedSolvedWordId && this.completedWordIds.has(w.id))
+      : null;
+
+    if (inspectedWord) {
+      const cat = getCategoryBadgeInfo(inspectedWord.packId);
+      const originRow = inspectedWord.entry.origin
+        ? `<div class="structured-row is-compact">
+            <span class="row-label-pill is-gold">出处</span>
+            <span class="row-text is-origin">${escapeHtml(inspectedWord.entry.origin)}</span>
+          </div>`
+        : inspectedWord.entry.tag
+          ? `<div class="structured-row is-compact">
+              <span class="row-label-pill is-gold">主题</span>
+              <span class="row-text">${escapeHtml(inspectedWord.entry.tag)}</span>
+            </div>`
+          : '';
+      card.classList.add('is-solved-view');
+      card.innerHTML = `
+        <div class="clue-head">
+          <div class="clue-title-wrap">
+            <span class="clue-word-title">${escapeHtml(inspectedWord.entry.text)}</span>
+            <span class="wordbook-entry-tag is-${cat.tone}">${cat.label}</span>
+          </div>
+          <span class="clue-progress-pill tnum">${solvedCount}/${totalWords} 词</span>
+        </div>
+        <div class="structured-rows is-compact">
+          <div class="structured-row is-compact">
+            <span class="row-label-pill is-jade">释义</span>
+            <span class="row-text">${escapeHtml(inspectedWord.entry.meaning)}</span>
+          </div>
+          ${originRow}
+        </div>
+      `;
+      return;
+    }
+
+    card.classList.remove('is-solved-view');
+    const activeWord = this.getActiveWord();
+    if (!activeWord) {
+      card.innerHTML = `
+        <div class="clue-head">
+          <div class="clue-title-wrap">
+            <span class="row-label-pill is-jade">通关</span>
+            <span class="clue-summary-text">本关全部词条已圆满完成</span>
+          </div>
+          <span class="clue-progress-pill tnum">${solvedCount}/${totalWords} 词</span>
+        </div>
+      `;
+      return;
+    }
+
+    const cat = getCategoryBadgeInfo(activeWord.packId);
+    const keys = this.getWordCellKeys(activeWord);
+    let filledCount = 0;
+    const slotChips = keys
+      .map((k) => {
+        const ch = this.getPlacedChar(k);
+        const cell = this.puzzle.cells[k];
+        if (ch) filledCount++;
+        const isSel = k === this.selectedKey;
+        const isWrong = !cell.prefilled && ch !== null && ch !== cell.solution;
+        const cls = [
+          'clue-slot',
+          cell.prefilled ? 'is-fixed' : ch ? (isWrong ? 'is-wrong' : 'is-filled') : 'is-empty',
+          isSel ? 'is-selected' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        return `<span class="${cls}">${ch ? escapeHtml(ch) : '·'}</span>`;
+      })
+      .join('');
+
+    const dirText = activeWord.dir === 'H' ? '横向' : '纵向';
+    const doneAll = this.isPuzzleComplete();
+
+    card.innerHTML = `
+      <div class="clue-head">
+        <div class="clue-title-wrap">
+          <span class="row-label-pill is-seal">${dirText} · <span class="tnum">${activeWord.length}</span>字</span>
+          <span class="wordbook-entry-tag is-${cat.tone}">${cat.label}</span>
+          ${activeWord.entry.tag ? `<span class="wordbook-theme-pill">${escapeHtml(activeWord.entry.tag)}</span>` : ''}
+        </div>
+        <div class="clue-head-right">
+          <button type="button" class="clue-reveal-mini" data-action="reveal-word" ${doneAll ? 'disabled' : ''} data-tip="消耗 2 枚提示锦囊揭示本词">整词</button>
+          <span class="clue-progress-pill tnum">${solvedCount}/${totalWords}</span>
+        </div>
+      </div>
+      <div class="clue-pattern-row">
+        <div class="clue-slots" aria-label="当前词条填空进度">${slotChips}</div>
+        <span class="clue-fill-stat tnum">已填 ${filledCount}/${activeWord.length}</span>
+      </div>
+    `;
   }
 
   private renderBoard(): void {
@@ -1748,12 +2008,16 @@ export class WordCrossApp {
     const hasWrong = this.puzzle.blankKeys.some(
       (k) => this.placements[k] && !this.isCellLocked(k) && this.getPlacedChar(k) !== this.puzzle.cells[k].solution
     );
+    const hasEditablePlaced = this.puzzle.blankKeys.some(
+      (k) => Boolean(this.placements[k]) && !this.isCellLocked(k)
+    );
     const hasAnyPlaced = Object.keys(this.placements).length > 0;
 
     const hintBtn = this.root.querySelector<HTMLButtonElement>('[data-action="hint-char"]')!;
     const revealBtn = this.root.querySelector<HTMLButtonElement>('[data-action="reveal-word"]')!;
     const clearBtn = this.root.querySelector<HTMLButtonElement>('[data-action="clear-wrong"]')!;
     const resetBtn = this.root.querySelector<HTMLButtonElement>('[data-action="reset-level"]')!;
+    const lsResetBtn = this.root.querySelector<HTMLButtonElement>('[data-role="ls-reset-btn"]');
     const hintCountEl = this.root.querySelector<HTMLElement>('[data-role="hint-count"]');
 
     if (hintCountEl) {
@@ -1763,12 +2027,19 @@ export class WordCrossApp {
 
     hintBtn.disabled = done;
     revealBtn.disabled = done;
-    clearBtn.disabled = !hasWrong;
+    clearBtn.disabled = !hasWrong && !hasEditablePlaced;
     resetBtn.disabled = !hasAnyPlaced;
+    if (lsResetBtn) lsResetBtn.disabled = !hasAnyPlaced;
 
-    hintBtn.dataset.tip = `消耗 ${HINT_CHAR_COST} 枚提示锦囊填入焦点格（余 ${this.save.hints} 枚 · 墨韵币 ${this.save.coins}/${COINS_PER_HINT}）`;
-    revealBtn.dataset.tip = `消耗 ${REVEAL_WORD_COST} 枚提示锦囊揭示当前整词（余 ${this.save.hints} 枚）`;
+    hintBtn.dataset.tip = `消耗 ${HINT_CHAR_COST} 枚提示锦囊填入焦点格\n余 ${this.save.hints} 枚 · 墨韵币 ${this.save.coins}/${COINS_PER_HINT}`;
+    revealBtn.dataset.tip = `消耗 ${REVEAL_WORD_COST} 枚提示锦囊揭示当前整词\n余 ${this.save.hints} 枚提示锦囊`;
   }
+}
+
+function getCategoryBadgeInfo(packId: string): { label: string; tone: 'jade' | 'seal' | 'gold' } {
+  if (packId === 'poetry') return { label: '诗词名句', tone: 'seal' };
+  if (packId === 'proverbs') return { label: '圣贤格言', tone: 'gold' };
+  return { label: '经典成语', tone: 'jade' };
 }
 
 function escapeHtml(text: string): string {

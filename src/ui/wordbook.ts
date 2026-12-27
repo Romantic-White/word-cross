@@ -127,8 +127,8 @@ export class WordbookModal {
     const summaryEl = this.backdrop.querySelector<HTMLDivElement>('[data-role="wb-summary"]')!;
     summaryEl.innerHTML = `
       <div class="wb-summary-top">
-        <span class="wb-summary-main">已收录 <strong>${allRecords.length.toLocaleString()}</strong> / ${grandTotal.toLocaleString()} 条</span>
-        <span class="wb-summary-sub">成语 ${counts.idioms}/${totals.idioms} · 诗词 ${counts.poetry}/${totals.poetry} · 格言 ${counts.proverbs}/${totals.proverbs}</span>
+        <span class="wb-summary-main">已收录 <strong class="tnum">${allRecords.length.toLocaleString()}</strong> / <span class="tnum">${grandTotal.toLocaleString()}</span> 条</span>
+        <span class="wb-summary-sub tnum">成语 ${counts.idioms}/${totals.idioms} · 诗词 ${counts.poetry}/${totals.poetry} · 格言 ${counts.proverbs}/${totals.proverbs}</span>
       </div>
       <div class="wb-progress-track" aria-hidden="true">
         <div class="wb-progress-fill" style="width:${pct.toFixed(2)}%"></div>
@@ -214,18 +214,45 @@ function packLabelFor(packId: string): string {
   return '经典成语';
 }
 
+function packToneFor(packId: string): 'jade' | 'seal' | 'gold' {
+  if (packId === 'poetry') return 'seal';
+  if (packId === 'proverbs') return 'gold';
+  return 'jade';
+}
+
 function renderEntryCard(rec: MasteredRecord): string {
-  const originHtml = rec.origin
-    ? `<div class="wordbook-entry-origin">${escapeHtml(rec.origin)}</div>`
+  const catTone = packToneFor(rec.packId);
+  const tagPill = rec.tag
+    ? `<span class="wordbook-theme-pill">${escapeHtml(rec.tag)}</span>`
     : '';
+  const originRow = rec.origin
+    ? `<div class="structured-row">
+        <span class="row-label-pill is-gold">出处</span>
+        <span class="row-text is-origin">${escapeHtml(rec.origin)}</span>
+      </div>`
+    : '';
+  const countPill =
+    rec.count > 1
+      ? `<span class="wordbook-count-pill tnum">温故 ×${rec.count}</span>`
+      : '';
+
   return `
     <article class="wordbook-entry">
       <div class="wordbook-entry-head">
         <span class="wordbook-entry-text">${escapeHtml(rec.text)}</span>
-        <span class="wordbook-entry-tag">${packLabelFor(rec.packId)}</span>
+        <div class="wordbook-entry-badges">
+          <span class="wordbook-entry-tag is-${catTone}">${packLabelFor(rec.packId)}</span>
+          ${tagPill}
+          ${countPill}
+        </div>
       </div>
-      ${originHtml}
-      <p class="wordbook-entry-meaning">${escapeHtml(rec.meaning)}</p>
+      <div class="structured-rows">
+        <div class="structured-row">
+          <span class="row-label-pill is-jade">释义</span>
+          <span class="row-text">${escapeHtml(rec.meaning)}</span>
+        </div>
+        ${originRow}
+      </div>
     </article>
   `;
 }

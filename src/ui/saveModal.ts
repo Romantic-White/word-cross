@@ -375,15 +375,15 @@ function renderSummaryGridHtml(summary: {
     </div>
     <div class="save-stat-cell">
       <span class="save-stat-label">累计通关</span>
-      <strong class="save-stat-value">${summary.totalCleared} 关</strong>
+      <strong class="save-stat-value tnum">${summary.totalCleared} 关</strong>
     </div>
     <div class="save-stat-cell">
       <span class="save-stat-label">墨香词簿</span>
-      <strong class="save-stat-value">${summary.wordbookCount} 条</strong>
+      <strong class="save-stat-value tnum">${summary.wordbookCount} 条</strong>
     </div>
     <div class="save-stat-cell">
       <span class="save-stat-label">每日一卷</span>
-      <strong class="save-stat-value">${summary.dailyCount} 天${summary.dailyStreak > 0 ? ` · 连签${summary.dailyStreak}` : ''}</strong>
+      <strong class="save-stat-value tnum">${summary.dailyCount} 天${summary.dailyStreak > 0 ? ` · 连签${summary.dailyStreak}` : ''}</strong>
     </div>
   `;
 }

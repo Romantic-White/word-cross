@@ -137,7 +137,25 @@ export function initGameTooltips(): void {
       return;
     }
 
-    tipEl.textContent = text;
+    const lines = text
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (lines.length <= 1) {
+      tipEl.textContent = text;
+    } else {
+      tipEl.innerHTML = lines
+        .map((line, idx) => {
+          const safe = line
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+          return idx === 0
+            ? `<div class="tip-title">${safe}</div>`
+            : `<div class="tip-line">${safe}</div>`;
+        })
+        .join('');
+    }
     tipEl.style.left = '0px';
     tipEl.style.top = '0px';
     positionTooltip(target);
