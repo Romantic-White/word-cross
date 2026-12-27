@@ -44,7 +44,7 @@ import {
   toggleFullscreen,
 } from './fullscreen.ts';
 
-const APP_VERSION = 'v0.1.1';
+const APP_VERSION = 'v0.1.2';
 const DRAG_THRESHOLD_PX = 8;
 
 interface CachedCellRect {

@@ -1,6 +1,6 @@
-# 墨韵填词 · Word Cross (`v0.1.1`)
+# 墨韵填词 · Word Cross (`v0.1.2`)
 
-温润宣纸墨韵风格的中文交叉填词雅戏，面向长辈与全年龄文字爱好者设计。采用通用多词库扩展架构与确定性无限关卡生成器，支持 **`WORDC1:` 存档码与 `.json` 文件跨浏览器备份迁移**，零广告、纯本地运行，打开即玩。
+温润宣纸墨韵风格的中文交叉填词雅戏，面向长辈与全年龄文字爱好者设计。采用通用多词库扩展架构与确定性无限关卡生成器，支持 **`WORDC2:` 压缩存档码（兼容旧版 `WORDC1:`）与 `.json` 文件跨浏览器备份迁移**、全端横/竖屏适配与一键全屏 / PWA 桌面全屏，零广告、纯本地运行，打开即玩。
 
 **在线试玩**：https://romantic-white.github.io/word-cross/
 
@@ -46,6 +46,8 @@ npm run build
 
 在 `src/data/packs/` 下新建词库模块（实现 `WordPack` 接口），并在 `src/data/registry.ts` 中注册即可立即支持无限关卡与「词韵簿」收录；新增后运行 `npm run verify` 自动校验纯中文字符、去重、非空释义与 100 关生成通过率。
 
-## 许可协议
+## 版权声明
 
-本项目采用 [MIT License](./LICENSE) 开源许可 — Copyright (c) 2026 Romantic-White (繁花落影).
+本仓库仅用于在线试玩展示；游戏名称、玩法、文本、美术与代码版权归开发者所有，未经许可请勿用于商业用途。
+
+Copyright © 2026 Romantic-White. All Rights Reserved.
