@@ -36,7 +36,7 @@
   --shadow-tile-hover: 0 4px 0 #c6b292, 0 7px 14px rgba(45, 32, 18, 0.12);
 
   --font-serif: 'STKaiti', 'KaiTi', 'Kaiti SC', 'Songti SC', 'Noto Serif SC', 'Source Han Serif SC', 'SimSun', serif;
-  --font-sans: 'PingFang SC', 'Microsoft YaHei', 'Hiragino Sans GB', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+  --font-sans: 'HarmonyOS Sans SC', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC', -apple-system, sans-serif;
 
   /* 字号标度（标准） */
   --ui-text: 15px;
@@ -533,6 +533,24 @@ button {
 
 .header-action-btn.is-muted {
   color: var(--ink-muted);
+}
+
+.header-action-btn[hidden],
+.ls-mini-btn[hidden] {
+  display: none !important;
+}
+
+.fullscreen-btn .fs-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.fullscreen-btn.is-active {
+  border-color: var(--jade-border);
+  background: var(--jade-soft);
+  color: var(--jade);
 }
 
 /* ==================== 主工作区 ==================== */
@@ -2606,8 +2624,16 @@ button {
     padding: 11px 12px;
   }
 
-  .mute-text {
+  .mute-text,
+  .fs-text {
     display: none;
+  }
+
+  .fullscreen-btn {
+    min-width: 40px;
+    min-height: 40px;
+    justify-content: center;
+    padding: 4px;
   }
 
   .pack-tabs {
@@ -2944,8 +2970,10 @@ button {
   }
 }
 
-/* 375px 及更窄屏幕微调：隐藏顶栏版本号，确保第一行零挤压 */
-@media (max-width: 400px) {
+/* 430px 及更窄屏幕微调：隐藏顶栏版本号与冗余印章，确保第一行零挤压 */
+@media (max-width: 430px) {
+  .seal-emblem,
+  .daily-stamp,
   .version-badge {
     display: none;
   }
@@ -3211,6 +3239,15 @@ button {
   .ls-mini-btn:disabled {
     opacity: 0.38;
     cursor: not-allowed;
+  }
+
+  .ls-fs-btn {
+    min-width: 40px;
+    min-height: 40px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px;
   }
 
   .board-frame {

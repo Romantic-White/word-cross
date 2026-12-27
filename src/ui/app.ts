@@ -35,6 +35,14 @@ import { sound } from '../audio/sound.ts';
 import { WordbookModal } from './wordbook.ts';
 import { SaveManagerModal } from './saveModal.ts';
 import { RankModal } from './rankModal.ts';
+import {
+  FULLSCREEN_ENTER_SVG,
+  FULLSCREEN_EXIT_SVG,
+  isFullscreenActive,
+  isFullscreenSupported,
+  subscribeFullscreenChange,
+  toggleFullscreen,
+} from './fullscreen.ts';
 
 const APP_VERSION = 'v0.1.1';
 const DRAG_THRESHOLD_PX = 8;
@@ -204,6 +212,11 @@ export class WordCrossApp {
                 <span class="mute-icon" data-role="mute-icon" aria-hidden="true">♪</span>
                 <span class="mute-text" data-role="mute-label">音效</span>
               </button>
+
+              <button type="button" class="header-action-btn fullscreen-btn" data-action="toggle-fullscreen" data-role="fullscreen-btn" aria-pressed="false" data-tip="进入全屏沉浸填词" aria-label="全屏" hidden>
+                <span class="fs-icon" data-role="fs-icon" aria-hidden="true"></span>
+                <span class="fs-text" data-role="fs-label">全屏</span>
+              </button>
             </div>
           </div>
         </div>
@@ -233,6 +246,7 @@ export class WordCrossApp {
               <button type="button" class="ls-mini-btn" data-action="reset-level" data-role="ls-reset-btn" aria-label="重置本关">重玩</button>
               <button type="button" class="ls-mini-btn" data-action="open-save" aria-label="存档">档</button>
               <button type="button" class="ls-mini-btn" data-action="toggle-mute" data-role="ls-mute-btn" aria-label="音效">♪</button>
+              <button type="button" class="ls-mini-btn ls-fs-btn" data-action="toggle-fullscreen" data-role="ls-fullscreen-btn" aria-pressed="false" aria-label="全屏" hidden></button>
             </div>
           </div>
 
@@ -509,6 +523,10 @@ export class WordCrossApp {
     window.addEventListener('orientationchange', () => {
       window.setTimeout(scheduleBoardResize, 80);
     });
+    subscribeFullscreenChange(() => {
+      this.renderFullscreenState();
+      window.setTimeout(scheduleBoardResize, 60);
+    });
   }
 
   /* ==================== 拖拽与点选统一手势 ==================== */
@@ -721,6 +739,9 @@ export class WordCrossApp {
         persistSaveData(this.save);
         this.renderHeader();
         this.showToast(this.save.muted ? '已静音' : '已开启古筝音效');
+        break;
+      case 'toggle-fullscreen':
+        void toggleFullscreen().then(() => this.renderFullscreenState());
         break;
       case 'hint-char':
         this.useHintChar();
@@ -1773,6 +1794,41 @@ export class WordCrossApp {
       const lsNext = lsLevelNav?.querySelector<HTMLButtonElement>('[data-action="next-level"]');
       if (lsPrev) lsPrev.disabled = this.puzzle.level <= 1;
       if (lsNext) lsNext.disabled = this.puzzle.level >= progress.unlockedLevel;
+    }
+
+    this.renderFullscreenState();
+  }
+
+  private renderFullscreenState(): void {
+    const supported = isFullscreenSupported();
+    const active = isFullscreenActive();
+    const label = active ? '退出全屏' : '全屏';
+    const iconSvg = active ? FULLSCREEN_EXIT_SVG : FULLSCREEN_ENTER_SVG;
+
+    const fsBtn = this.root.querySelector<HTMLButtonElement>('[data-role="fullscreen-btn"]');
+    if (fsBtn) {
+      fsBtn.hidden = !supported;
+      if (supported) {
+        fsBtn.classList.toggle('is-active', active);
+        fsBtn.setAttribute('aria-pressed', String(active));
+        fsBtn.setAttribute('aria-label', label);
+        fsBtn.dataset.tip = active ? '退出全屏模式' : '进入全屏沉浸填词';
+        const iconEl = fsBtn.querySelector<HTMLElement>('[data-role="fs-icon"]');
+        const labelEl = fsBtn.querySelector<HTMLElement>('[data-role="fs-label"]');
+        if (iconEl) iconEl.innerHTML = iconSvg;
+        if (labelEl) labelEl.textContent = label;
+      }
+    }
+
+    const lsFsBtn = this.root.querySelector<HTMLButtonElement>('[data-role="ls-fullscreen-btn"]');
+    if (lsFsBtn) {
+      lsFsBtn.hidden = !supported;
+      if (supported) {
+        lsFsBtn.classList.toggle('is-active', active);
+        lsFsBtn.setAttribute('aria-pressed', String(active));
+        lsFsBtn.setAttribute('aria-label', label);
+        lsFsBtn.innerHTML = iconSvg;
+      }
     }
   }
 
