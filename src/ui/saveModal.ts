@@ -16,6 +16,9 @@ export class SaveManagerModal {
   private onToast: (msg: string) => void;
   private pendingImport: ParsedSaveImport | null = null;
   private currentCode = '';
+  private exportPromise: Promise<string> | null = null;
+  private renderToken = 0;
+  private verifyToken = 0;
 
   constructor(
     root: HTMLElement,
@@ -52,7 +55,7 @@ export class SaveManagerModal {
 
           <section class="save-section">
             <div class="save-section-head">
-              <h3 class="save-section-title">备份与导出</h3>
+              <h3 class="save-section-title">备份与导出 <span class="version-badge tnum" data-role="save-code-meta">生成中…</span></h3>
               <button type="button" class="save-mini-btn" data-save-action="select-code" data-tip="全选下方存档码，方便手机手动复制">全选存档码</button>
             </div>
             <div class="save-btn-row">
@@ -72,7 +75,7 @@ export class SaveManagerModal {
 
           <section class="save-section">
             <div class="save-section-head">
-              <h3 class="save-section-title">恢复与导入</h3>
+              <h3 class="save-section-title">恢复与导入（兼容 WORDC2 / 旧版 WORDC1 / .json）</h3>
             </div>
 
             <label class="save-file-dropzone" data-tip="支持导入本游戏导出的 .json 或 .txt 存档文件">
@@ -90,7 +93,7 @@ export class SaveManagerModal {
               class="save-import-input"
               data-role="save-import-input"
               rows="3"
-              placeholder="在此粘贴 WORDC1:... 存档码，或粘贴导出的 JSON 内容…"
+              placeholder="在此粘贴 WORDC2: / 旧版 WORDC1: 存档码，或粘贴导出的 JSON 内容…"
               aria-label="粘贴存档码或 JSON"
               spellcheck="false"
             ></textarea>
@@ -150,7 +153,7 @@ export class SaveManagerModal {
           void this.handleReadClipboard();
           break;
         case 'verify-import':
-          this.handleVerifyInput();
+          void this.handleVerifyInput();
           break;
         case 'cancel-preview':
           this.clearPendingPreview();
@@ -170,7 +173,7 @@ export class SaveManagerModal {
         const text = typeof reader.result === 'string' ? reader.result : '';
         const importInput = this.backdrop.querySelector<HTMLTextAreaElement>('[data-role="save-import-input"]')!;
         importInput.value = text;
-        this.handleVerifyInput();
+        void this.handleVerifyInput();
         fileInput.value = '';
       };
       reader.onerror = () => {
@@ -182,6 +185,7 @@ export class SaveManagerModal {
 
     const importInput = this.backdrop.querySelector<HTMLTextAreaElement>('[data-role="save-import-input"]')!;
     importInput.addEventListener('input', () => {
+      this.verifyToken++;
       if (this.pendingImport) {
         this.clearPendingPreview();
       }
@@ -206,14 +210,27 @@ export class SaveManagerModal {
   private renderCurrentState(): void {
     const save = this.getSave();
     const summary = buildSaveSummary(save);
+    const token = ++this.renderToken;
 
     const overviewEl = this.backdrop.querySelector<HTMLDivElement>('[data-role="save-overview"]')!;
     overviewEl.innerHTML = renderSummaryGridHtml(summary);
 
-    const { code } = exportSaveCode(save);
-    this.currentCode = code;
     const exportBox = this.backdrop.querySelector<HTMLTextAreaElement>('[data-role="save-export-code"]')!;
-    exportBox.value = code;
+    const metaEl = this.backdrop.querySelector<HTMLElement>('[data-role="save-code-meta"]');
+    this.currentCode = '';
+    exportBox.value = '正在压缩生成精简存档码…';
+    if (metaEl) metaEl.textContent = '生成中…';
+
+    this.exportPromise = exportSaveCode(save).then(({ code }) => {
+      if (token !== this.renderToken) return code;
+      this.currentCode = code;
+      exportBox.value = code;
+      if (metaEl) {
+        const isV2 = code.startsWith('WORDC2:');
+        metaEl.textContent = `${isV2 ? '精简压缩' : '标准码'} · ${code.length} 字符`;
+      }
+      return code;
+    });
 
     const importInput = this.backdrop.querySelector<HTMLTextAreaElement>('[data-role="save-import-input"]')!;
     importInput.value = '';
@@ -232,7 +249,8 @@ export class SaveManagerModal {
   }
 
   private async handleCopyCode(): Promise<void> {
-    const code = this.currentCode;
+    const code = this.currentCode || (this.exportPromise ? await this.exportPromise : '');
+    if (!code) return;
     const exportBox = this.backdrop.querySelector<HTMLTextAreaElement>('[data-role="save-export-code"]')!;
     let copied = false;
 
@@ -257,7 +275,7 @@ export class SaveManagerModal {
     }
 
     if (copied) {
-      this.showExportMessage('已复制存档码，可粘贴到备忘录或微信发送给自己跨设备恢复。', 'ok');
+      this.showExportMessage(`已复制存档码（${code.length} 字符），可粘贴到备忘录或微信发送给自己跨设备恢复。`, 'ok');
       this.onToast('已复制存档码');
     } else {
       exportBox.focus();
@@ -294,15 +312,17 @@ export class SaveManagerModal {
       }
       const importInput = this.backdrop.querySelector<HTMLTextAreaElement>('[data-role="save-import-input"]')!;
       importInput.value = text;
-      this.handleVerifyInput();
+      await this.handleVerifyInput();
     } catch {
       this.showImportMessage('浏览器限制了自动读取剪贴板，请直接长按上方输入框粘贴。', 'error');
     }
   }
 
-  private handleVerifyInput(): void {
+  private async handleVerifyInput(): Promise<void> {
+    const token = ++this.verifyToken;
     const importInput = this.backdrop.querySelector<HTMLTextAreaElement>('[data-role="save-import-input"]')!;
-    const result = parseSaveImport(importInput.value);
+    const result = await parseSaveImport(importInput.value);
+    if (token !== this.verifyToken) return;
     if (!result.ok) {
       this.clearPendingPreview();
       this.showImportMessage(result.error, 'error');

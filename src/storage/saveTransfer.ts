@@ -1,15 +1,19 @@
-import type { SaveData } from '../types.ts';
+import type { MasteredRecord, PackProgressState, SaveData } from '../types.ts';
+import { findEntryInPacks } from '../data/registry.ts';
 import {
   computeDailyStreak,
   getRankInfo,
   getTodayDateKey,
   getTotalClearedCount,
+  INITIAL_HINTS,
 } from '../sim/progression.ts';
 import { normalizeSaveData, persistSaveData } from './save.ts';
 
 export const SAVE_APP_ID = 'word-cross' as const;
 export const SAVE_SCHEMA_VERSION = 1 as const;
-export const SAVE_CODE_PREFIX = 'WORDC1:';
+export const SAVE_CODE_PREFIX_V1 = 'WORDC1:';
+export const SAVE_CODE_PREFIX_V2 = 'WORDC2:';
+export const SAVE_CODE_PREFIX = SAVE_CODE_PREFIX_V2;
 
 export interface SaveSummary {
   rankName: string;
@@ -42,11 +46,53 @@ export type ParseSaveResult =
   | { ok: true; parsed: ParsedSaveImport }
   | { ok: false; error: string };
 
+type LevelRangeItem = number | [number, number];
+
+interface SlimPackV2 {
+  c?: number;
+  d?: LevelRangeItem[];
+  p?: Record<string, string>;
+}
+
+interface SlimDailyV2 {
+  d?: string[];
+  a?: string;
+  p?: Record<string, string>;
+}
+
+/**
+ * Slim wordbook tuple:
+ * - Dictionary-matched entry: [text, masteredAt] or [text, masteredAt, count] or [text, masteredAt, count, packId]
+ * - Custom / non-catalog entry: [text, masteredAt, count, packId, meaning, origin, tag, key?]
+ */
+type SlimWordEntryV2 =
+  | [string, number]
+  | [string, number, number]
+  | [string, number, number, string]
+  | [string, number, number, string, string, string, string]
+  | [string, number, number, string, string, string, string, string];
+
+interface SlimWordCrossV2 {
+  a: typeof SAVE_APP_ID;
+  t: number;
+  ap?: string;
+  fs?: SaveData['fontSize'];
+  m?: 1;
+  h?: number;
+  cn?: number;
+  dl?: SlimDailyV2;
+  pk?: Record<string, SlimPackV2>;
+  wb?: SlimWordEntryV2[];
+}
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder('utf-8', { fatal: true });
+
 /**
  * Deterministic FNV-1a 32-bit checksum (8 lowercase hex chars) over UTF-8 bytes of the string.
  */
 export function computeFnv1a32Hex(input: string): string {
-  const bytes = new TextEncoder().encode(input);
+  const bytes = textEncoder.encode(input);
   let h = 0x811c9dc5;
   for (let i = 0; i < bytes.length; i++) {
     h ^= bytes[i];
@@ -71,9 +117,7 @@ export function buildSaveSummary(save: SaveData): SaveSummary {
   };
 }
 
-/** Chunked UTF-8 -> Base64URL encoder safe for large wordbooks on mobile Safari/Chrome */
-function encodeUtf8Base64Url(text: string): string {
-  const bytes = new TextEncoder().encode(text);
+function bytesToBase64Url(bytes: Uint8Array): string {
   const chunkSize = 0x8000;
   let binary = '';
   for (let i = 0; i < bytes.length; i += chunkSize) {
@@ -83,17 +127,271 @@ function encodeUtf8Base64Url(text: string): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
-/** Base64URL -> UTF-8 decoder with strict UTF-8 validation */
-function decodeBase64UrlUtf8(encoded: string): string {
-  const normalized = encoded.replace(/-/g, '+').replace(/_/g, '/');
+function base64UrlToBytes(encoded: string): Uint8Array | null {
+  const cleaned = encoded.replace(/\s+/g, '');
+  if (!cleaned || !/^[A-Za-z0-9\-_]+$/.test(cleaned)) return null;
+  const normalized = cleaned.replace(/-/g, '+').replace(/_/g, '/');
   const padLen = (4 - (normalized.length % 4)) % 4;
   const padded = normalized + '='.repeat(padLen);
-  const binary = atob(padded);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
+  try {
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return null;
   }
-  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+}
+
+export function isDeflateRawSupported(): boolean {
+  return typeof CompressionStream === 'function' && typeof DecompressionStream === 'function';
+}
+
+async function transformDeflateRaw(
+  bytes: Uint8Array,
+  mode: 'compress' | 'decompress',
+): Promise<Uint8Array> {
+  const input = new Uint8Array(bytes.byteLength);
+  input.set(bytes);
+  const stream =
+    mode === 'compress'
+      ? new CompressionStream('deflate-raw')
+      : new DecompressionStream('deflate-raw');
+  const transformed = new Blob([input])
+    .stream()
+    .pipeThrough(stream as unknown as ReadableWritablePair<Uint8Array, Uint8Array>);
+  const buf = await new Response(transformed).arrayBuffer();
+  return new Uint8Array(buf);
+}
+
+function compressLevelList(levels: number[]): LevelRangeItem[] {
+  if (levels.length === 0) return [];
+  const sorted = Array.from(new Set(levels)).sort((a, b) => a - b);
+  const out: LevelRangeItem[] = [];
+  let start = sorted[0];
+  let prev = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i];
+    if (cur === prev + 1) {
+      prev = cur;
+    } else {
+      out.push(start === prev ? start : [start, prev]);
+      start = cur;
+      prev = cur;
+    }
+  }
+  out.push(start === prev ? start : [start, prev]);
+  return out;
+}
+
+function expandLevelList(items: unknown): number[] {
+  if (!Array.isArray(items)) return [];
+  const out: number[] = [];
+  for (const item of items) {
+    if (typeof item === 'number' && Number.isFinite(item) && item >= 1) {
+      out.push(Math.floor(item));
+    } else if (Array.isArray(item) && item.length === 2) {
+      const a = Math.floor(Number(item[0]));
+      const b = Math.floor(Number(item[1]));
+      if (Number.isFinite(a) && Number.isFinite(b) && a >= 1 && b >= a && b - a <= 100_000) {
+        for (let lv = a; lv <= b; lv++) out.push(lv);
+      }
+    }
+  }
+  return out;
+}
+
+function slimWordCrossData(save: SaveData, exportedAtMs: number): SlimWordCrossV2 {
+  const normalized = normalizeSaveData(save);
+  const slim: SlimWordCrossV2 = {
+    a: SAVE_APP_ID,
+    t: Math.floor(exportedAtMs),
+  };
+  if (normalized.activePackId !== 'idioms') slim.ap = normalized.activePackId;
+  if (normalized.fontSize !== 'large') slim.fs = normalized.fontSize;
+  if (normalized.muted) slim.m = 1;
+  if (normalized.hints !== INITIAL_HINTS) slim.h = normalized.hints;
+  if (normalized.coins !== 0) slim.cn = normalized.coins;
+
+  // Daily (streak is derived from completedDates in normalizeSaveData)
+  const dailyOut: SlimDailyV2 = {};
+  if (normalized.daily.completedDates.length > 0) {
+    dailyOut.d = normalized.daily.completedDates;
+  }
+  if (normalized.daily.activeDate) {
+    dailyOut.a = normalized.daily.activeDate;
+  }
+  if (Object.keys(normalized.daily.placements).length > 0) {
+    dailyOut.p = normalized.daily.placements;
+  }
+  if (Object.keys(dailyOut).length > 0) {
+    slim.dl = dailyOut;
+  }
+
+  // Packs (omit packs at default state; unlockedLevel & activeLevel are derived)
+  const packsOut: Record<string, SlimPackV2> = {};
+  let hasNonDefaultPack = false;
+  for (const [packId, pk] of Object.entries(normalized.packs)) {
+    const pSlim: SlimPackV2 = {};
+    if (pk.currentLevel !== 1) pSlim.c = pk.currentLevel;
+    if (pk.completedLevels.length > 0) pSlim.d = compressLevelList(pk.completedLevels);
+    if (Object.keys(pk.placements).length > 0) pSlim.p = pk.placements;
+    if (Object.keys(pSlim).length > 0) {
+      packsOut[packId] = pSlim;
+      hasNonDefaultPack = true;
+    }
+  }
+  if (hasNonDefaultPack) {
+    slim.pk = packsOut;
+  }
+
+  // Wordbook: reference built-in pack catalog whenever entry matches verbatim (huge size reduction!)
+  const wbEntries = Object.entries(normalized.wordbook);
+  if (wbEntries.length > 0) {
+    const wbOut: SlimWordEntryV2[] = [];
+    for (const [key, rec] of wbEntries) {
+      const catalog = findEntryInPacks(rec.text);
+      const matchesCatalog =
+        catalog !== null &&
+        key === rec.text &&
+        catalog.entry.meaning === rec.meaning &&
+        (catalog.entry.origin ?? '') === (rec.origin ?? '') &&
+        (catalog.entry.tag ?? '') === (rec.tag ?? '');
+
+      if (matchesCatalog) {
+        if (rec.packId !== catalog.packId) {
+          wbOut.push([rec.text, rec.masteredAt, rec.count, rec.packId]);
+        } else if (rec.count !== 1) {
+          wbOut.push([rec.text, rec.masteredAt, rec.count]);
+        } else {
+          wbOut.push([rec.text, rec.masteredAt]);
+        }
+      } else if (key !== rec.text) {
+        wbOut.push([
+          rec.text,
+          rec.masteredAt,
+          rec.count,
+          rec.packId,
+          rec.meaning,
+          rec.origin ?? '',
+          rec.tag ?? '',
+          key,
+        ]);
+      } else {
+        wbOut.push([
+          rec.text,
+          rec.masteredAt,
+          rec.count,
+          rec.packId,
+          rec.meaning,
+          rec.origin ?? '',
+          rec.tag ?? '',
+        ]);
+      }
+    }
+    slim.wb = wbOut;
+  }
+
+  return slim;
+}
+
+function expandWordCrossV2(raw: Record<string, unknown>): {
+  data: SaveData;
+  exportedAt: string;
+} | null {
+  if (raw.a !== SAVE_APP_ID) return null;
+
+  const packs: Record<string, PackProgressState> = {};
+  if (raw.pk && typeof raw.pk === 'object' && !Array.isArray(raw.pk)) {
+    for (const [packId, pRaw] of Object.entries(raw.pk as Record<string, unknown>)) {
+      if (!pRaw || typeof pRaw !== 'object' || Array.isArray(pRaw)) continue;
+      const po = pRaw as Record<string, unknown>;
+      const completedLevels = expandLevelList(po.d);
+      const currentLevel = po.c === undefined ? 1 : Math.max(1, Math.floor(Number(po.c) || 1));
+      const maxCleared = completedLevels.length > 0 ? completedLevels[completedLevels.length - 1] : 0;
+      packs[packId] = {
+        currentLevel,
+        unlockedLevel: Math.max(1, maxCleared + 1),
+        completedLevels,
+        activeLevel: currentLevel,
+        placements:
+          po.p && typeof po.p === 'object' && !Array.isArray(po.p)
+            ? (po.p as Record<string, string>)
+            : {},
+      };
+    }
+  }
+
+  const dl =
+    raw.dl && typeof raw.dl === 'object' && !Array.isArray(raw.dl)
+      ? (raw.dl as Record<string, unknown>)
+      : null;
+
+  const wordbook: Record<string, MasteredRecord> = {};
+  if (Array.isArray(raw.wb)) {
+    for (const item of raw.wb) {
+      if (!Array.isArray(item) || item.length < 2) continue;
+      const text = typeof item[0] === 'string' ? item[0] : '';
+      const masteredAt = Number(item[1]);
+      if (!text || !Number.isFinite(masteredAt)) continue;
+      const count = item.length >= 3 ? Math.max(1, Math.floor(Number(item[2]) || 1)) : 1;
+
+      if (item.length >= 7) {
+        const packId = typeof item[3] === 'string' ? item[3] : 'idioms';
+        const meaning = typeof item[4] === 'string' ? item[4] : '';
+        const origin = typeof item[5] === 'string' && item[5] ? item[5] : undefined;
+        const tag = typeof item[6] === 'string' && item[6] ? item[6] : undefined;
+        const key = typeof item[7] === 'string' && item[7] ? item[7] : text;
+        const rec: MasteredRecord = { text, meaning, packId, masteredAt, count };
+        if (origin) rec.origin = origin;
+        if (tag) rec.tag = tag;
+        wordbook[key] = rec;
+      } else {
+        const catalog = findEntryInPacks(text);
+        if (!catalog) continue;
+        const packId =
+          item.length >= 4 && typeof item[3] === 'string' ? item[3] : catalog.packId;
+        const rec: MasteredRecord = {
+          text: catalog.entry.text,
+          meaning: catalog.entry.meaning,
+          packId,
+          masteredAt,
+          count,
+        };
+        if (catalog.entry.origin) rec.origin = catalog.entry.origin;
+        if (catalog.entry.tag) rec.tag = catalog.entry.tag;
+        wordbook[text] = rec;
+      }
+    }
+  }
+
+  const data = normalizeSaveData({
+    version: 1,
+    activePackId: typeof raw.ap === 'string' ? raw.ap : 'idioms',
+    fontSize: (raw.fs as SaveData['fontSize'] | undefined) ?? 'large',
+    muted: Boolean(raw.m),
+    hints: raw.h === undefined ? INITIAL_HINTS : Number(raw.h),
+    coins: raw.cn === undefined ? 0 : Number(raw.cn),
+    daily: {
+      completedDates: Array.isArray(dl?.d) ? (dl.d as string[]) : [],
+      streak: 0,
+      activeDate: typeof dl?.a === 'string' ? dl.a : '',
+      placements:
+        dl?.p && typeof dl.p === 'object' && !Array.isArray(dl.p)
+          ? (dl.p as Record<string, string>)
+          : {},
+    },
+    packs,
+    wordbook,
+  });
+
+  const tNum = Number(raw.t);
+  const exportedAt =
+    Number.isFinite(tNum) && tNum > 0 ? new Date(tNum).toISOString() : '';
+
+  return { data, exportedAt };
 }
 
 export function createSaveEnvelope(save: SaveData, exportedAt = new Date().toISOString()): SaveEnvelope {
@@ -109,10 +407,36 @@ export function createSaveEnvelope(save: SaveData, exportedAt = new Date().toISO
   };
 }
 
-export function exportSaveCode(save: SaveData): { code: string; envelope: SaveEnvelope } {
+/** Legacy synchronous v1 encoder (also used as fallback if CompressionStream is unavailable) */
+export function exportSaveCodeV1(save: SaveData): { code: string; envelope: SaveEnvelope } {
   const envelope = createSaveEnvelope(save);
   const json = JSON.stringify(envelope);
-  const code = SAVE_CODE_PREFIX + encodeUtf8Base64Url(json);
+  const code = SAVE_CODE_PREFIX_V1 + bytesToBase64Url(textEncoder.encode(json));
+  return { code, envelope };
+}
+
+/**
+ * Exports a compact `WORDC2:<fnv1a8>:<b64url>` save code using structure slimming + deflate-raw.
+ * Gracefully falls back to `WORDC1:` if CompressionStream('deflate-raw') is unavailable.
+ */
+export async function exportSaveCode(save: SaveData): Promise<{ code: string; envelope: SaveEnvelope }> {
+  const now = Date.now();
+  const envelope = createSaveEnvelope(save, new Date(now).toISOString());
+  if (isDeflateRawSupported()) {
+    try {
+      const slim = slimWordCrossData(envelope.data, now);
+      const slimJson = JSON.stringify(slim);
+      const checksum = computeFnv1a32Hex(slimJson);
+      const compressed = await transformDeflateRaw(textEncoder.encode(slimJson), 'compress');
+      return {
+        code: `${SAVE_CODE_PREFIX_V2}${checksum}:${bytesToBase64Url(compressed)}`,
+        envelope,
+      };
+    } catch {
+      // Fall back to v1 uncompressed save code
+    }
+  }
+  const code = SAVE_CODE_PREFIX_V1 + bytesToBase64Url(textEncoder.encode(JSON.stringify(envelope)));
   return { code, envelope };
 }
 
@@ -135,23 +459,115 @@ export function exportSaveJson(save: SaveData): {
   };
 }
 
-export function parseSaveImport(rawInput: string): ParseSaveResult {
+async function parseV2SaveCode(compact: string): Promise<ParseSaveResult> {
+  const body = compact.slice(SAVE_CODE_PREFIX_V2.length);
+  const sep = body.indexOf(':');
+  if (sep <= 0) {
+    return { ok: false, error: '存档码格式有误或校验段缺失，请重新复制完整的 WORDC2: 存档码。' };
+  }
+  const checksumHex = body.slice(0, sep);
+  const b64Payload = body.slice(sep + 1);
+  if (!/^[0-9a-f]{8}$/i.test(checksumHex) || !b64Payload) {
+    return { ok: false, error: '存档码校验格式无效或内容不完整，请重新完整复制。' };
+  }
+  if (!isDeflateRawSupported()) {
+    return {
+      ok: false,
+      error: '当前浏览器不支持解压新版 WORDC2 存档码，请改用 .json 文件导入或升级浏览器。',
+    };
+  }
+  const compressed = base64UrlToBytes(b64Payload);
+  if (!compressed) {
+    return { ok: false, error: '存档码解码失败，请确认已完整复制且未被截断。' };
+  }
+
+  let jsonText: string;
+  try {
+    const inflated = await transformDeflateRaw(compressed, 'decompress');
+    jsonText = textDecoder.decode(inflated);
+  } catch {
+    return { ok: false, error: '存档码解压失败：内容可能已损坏或被篡改，为保护现有进度已拒绝导入。' };
+  }
+
+  const expectedChecksum = computeFnv1a32Hex(jsonText);
+  if (expectedChecksum !== checksumHex.toLowerCase()) {
+    return {
+      ok: false,
+      error: '存档校验失败：内容可能已损坏或被篡改，为保护现有进度已拒绝导入。',
+    };
+  }
+
+  let rawObj: unknown;
+  try {
+    rawObj = JSON.parse(jsonText);
+  } catch {
+    return { ok: false, error: '存档结构解析失败，为保护现有进度已拒绝导入。' };
+  }
+
+  if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) {
+    return { ok: false, error: '存档结构无效，为保护现有进度已拒绝导入。' };
+  }
+
+  const obj = rawObj as Record<string, unknown>;
+  if (typeof obj.a === 'string' && obj.a !== SAVE_APP_ID) {
+    return {
+      ok: false,
+      error: `该存档属于其他游戏（${obj.a}），无法导入到《墨韵填词》。`,
+    };
+  }
+
+  const expanded = expandWordCrossV2(obj);
+  if (!expanded) {
+    return { ok: false, error: '未识别到《墨韵填词》有效存档数据，无法导入。' };
+  }
+
+  const summary = buildSaveSummary(expanded.data);
+  const envelope: SaveEnvelope = {
+    app: SAVE_APP_ID,
+    schemaVersion: SAVE_SCHEMA_VERSION,
+    exportedAt: expanded.exportedAt,
+    checksum: computeFnv1a32Hex(JSON.stringify(expanded.data)),
+    summary,
+    data: expanded.data,
+  };
+
+  return {
+    ok: true,
+    parsed: {
+      envelope,
+      data: expanded.data,
+      summary,
+      exportedAt: expanded.exportedAt,
+    },
+  };
+}
+
+export async function parseSaveImport(rawInput: string): Promise<ParseSaveResult> {
   const trimmed = rawInput.trim();
   if (!trimmed) {
     return { ok: false, error: '请先粘贴存档码或选择存档文件。' };
   }
 
-  let jsonText = trimmed;
-
   // Handle single-line save code (tolerate accidental line breaks / spaces inserted by messaging apps)
   const compact = trimmed.replace(/\s+/g, '');
-  if (compact.startsWith(SAVE_CODE_PREFIX)) {
-    const payload = compact.slice(SAVE_CODE_PREFIX.length);
+
+  if (compact.startsWith(SAVE_CODE_PREFIX_V2)) {
+    return parseV2SaveCode(compact);
+  }
+
+  let jsonText = trimmed;
+
+  if (compact.startsWith(SAVE_CODE_PREFIX_V1)) {
+    const payload = compact.slice(SAVE_CODE_PREFIX_V1.length);
     if (!payload) {
       return { ok: false, error: '存档码内容为空，请重新复制完整的 WORDC1: 存档码。' };
     }
+    const bytes = base64UrlToBytes(payload);
+    if (!bytes) {
+      return { ok: false, error: '存档码解码失败，请确认已完整复制且未被截断。' };
+    }
     try {
-      jsonText = decodeBase64UrlUtf8(payload);
+      jsonText = textDecoder.decode(bytes);
     } catch {
       return { ok: false, error: '存档码解码失败，请确认已完整复制且未被截断。' };
     }
@@ -171,7 +587,7 @@ export function parseSaveImport(rawInput: string): ParseSaveResult {
   } catch {
     return {
       ok: false,
-      error: '存档格式无法解析：请粘贴完整的 WORDC1: 存档码或导出的 .json 文件内容。',
+      error: '存档格式无法解析：请粘贴完整的 WORDC2: / WORDC1: 存档码或导出的 .json 文件内容。',
     };
   }
 
