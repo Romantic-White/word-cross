@@ -4,7 +4,13 @@ import { getRankInfo, getTotalClearedCount } from '../sim/progression.ts';
 import { persistSaveData, toggleFavoriteWord } from '../storage/save.ts';
 import { CORNER_ORNAMENT_SVG, ICONS, STUDY_BANNER_SVG } from './icons.ts';
 
-type WordbookFilter = 'all' | 'favorites' | string;
+export interface WordbookModalCallbacks {
+  onSaveChanged?: () => void;
+  onStartReview?: (priorityTexts: string[]) => void;
+  onShareWord?: (record: MasteredRecord) => void;
+}
+
+type WordbookFilter = 'all' | 'favorites' | 'mistakes' | string;
 
 interface ResolvedRecord {
   record: MasteredRecord;
@@ -15,24 +21,37 @@ interface CatalogSnapshot {
   basePacks: readonly WordPack[];
   allRecords: ResolvedRecord[];
   favRecords: ResolvedRecord[];
+  mistakeRecords: ResolvedRecord[];
   favSet: Set<string>;
+  mistakeCounts: Map<string, number>;
+  recordsByText: Map<string, ResolvedRecord>;
   countsByPack: Map<string, number>;
   grandTotal: number;
+  reviewPriorityTexts: string[];
 }
 
 const STYLE_ELEMENT_ID = 'wc-wordbook-modal-styles';
 const WORDBOOK_BANNER_SVG = STUDY_BANNER_SVG.replace(/wc-study-banner-/g, 'wc-wb-banner-');
+const DISABLED_REVIEW_TIP = '先在盘面填完词条收录入簿，即可随时温故组卷';
+const MAX_REVIEW_MISTAKES = 24;
+const MAX_REVIEW_FAVORITES = 16;
+const MAX_REVIEW_PRIORITY_TOTAL = 36;
 
 export class WordbookModal {
   private backdrop: HTMLDivElement;
   private filterPack: WordbookFilter = 'all';
   private searchQuery = '';
   private getSave: () => SaveData;
-  private onSaveChanged?: () => void;
+  private callbacks: WordbookModalCallbacks;
 
-  constructor(root: HTMLElement, getSave: () => SaveData, onSaveChanged?: () => void) {
+  constructor(
+    root: HTMLElement,
+    getSave: () => SaveData,
+    callbacks?: (() => void) | WordbookModalCallbacks
+  ) {
     this.getSave = getSave;
-    this.onSaveChanged = onSaveChanged;
+    this.callbacks =
+      typeof callbacks === 'function' ? { onSaveChanged: callbacks } : (callbacks ?? {});
 
     ensureWordbookModalStyles();
 
@@ -124,6 +143,12 @@ export class WordbookModal {
       const target = e.target as HTMLElement | null;
       if (!target) return;
 
+      const shareBtn = target.closest<HTMLButtonElement>('[data-wb-action="share-word"]');
+      if (shareBtn) {
+        this.handleShareWord(shareBtn);
+        return;
+      }
+
       const favBtn = target.closest<HTMLButtonElement>('[data-wb-action="toggle-favorite"]');
       if (favBtn) {
         this.handleToggleFavorite(favBtn);
@@ -132,6 +157,7 @@ export class WordbookModal {
 
       const actionEl = target.closest<HTMLElement>('[data-wb-action]');
       if (actionEl && actionEl.dataset.wbAction) {
+        if (actionEl instanceof HTMLButtonElement && actionEl.disabled) return;
         this.handleAction(actionEl.dataset.wbAction);
         return;
       }
@@ -199,6 +225,16 @@ export class WordbookModal {
         this.renderContentOnly();
         break;
       }
+      case 'start-review': {
+        this.handleStartReview();
+        break;
+      }
+      case 'browse-mistakes': {
+        this.filterPack = 'mistakes';
+        this.syncActiveFilters();
+        this.renderContentOnly();
+        break;
+      }
       case 'browse-all': {
         this.filterPack = 'all';
         this.syncActiveFilters();
@@ -249,6 +285,27 @@ export class WordbookModal {
     });
   }
 
+  private handleStartReview(): void {
+    const save = this.getSave();
+    const snapshot = buildCatalogSnapshot(save);
+    if (snapshot.reviewPriorityTexts.length === 0) return;
+
+    this.close();
+    this.callbacks.onStartReview?.(snapshot.reviewPriorityTexts);
+  }
+
+  private handleShareWord(btn: HTMLButtonElement): void {
+    const wordText = btn.dataset.wordText;
+    if (!wordText) return;
+
+    const save = this.getSave();
+    const snapshot = buildCatalogSnapshot(save);
+    const resolved = snapshot.recordsByText.get(wordText);
+    if (!resolved) return;
+
+    this.callbacks.onShareWord?.(resolved.record);
+  }
+
   private handleToggleFavorite(btn: HTMLButtonElement): void {
     const wordText = btn.dataset.wordText;
     if (!wordText) return;
@@ -256,17 +313,14 @@ export class WordbookModal {
     const save = this.getSave();
     const isNowFav = toggleFavoriteWord(save, wordText);
     persistSaveData(save);
-    this.onSaveChanged?.();
+    this.callbacks.onSaveChanged?.();
 
     const bodyEl = this.backdrop.querySelector<HTMLDivElement>('[data-role="wb-body"]');
     const prevScrollTop = bodyEl ? bodyEl.scrollTop : 0;
 
-    // 同步计算词簿内已藏心头好总数
-    const favSet = new Set<string>(Array.isArray(save.favorites) ? save.favorites : []);
-    let favCount = 0;
-    for (const rec of Object.values(save.wordbook)) {
-      if (rec && favSet.has(rec.text)) favCount++;
-    }
+    // 同步计算词簿及生疏词中已藏心头好总数
+    const snapshot = buildCatalogSnapshot(save);
+    const favCount = snapshot.favRecords.length;
 
     const summaryFavEl = this.backdrop.querySelector<HTMLElement>(
       '[data-role="wb-summary-fav-count"]'
@@ -343,6 +397,7 @@ export class WordbookModal {
     if (
       this.filterPack !== 'all' &&
       this.filterPack !== 'favorites' &&
+      this.filterPack !== 'mistakes' &&
       !validPackIds.has(this.filterPack)
     ) {
       this.filterPack = 'all';
@@ -380,6 +435,9 @@ export class WordbookModal {
     const totalCollected = snapshot.allRecords.length;
     const grandTotal = snapshot.grandTotal;
     const favCount = snapshot.favRecords.length;
+    const mistakeCount = snapshot.mistakeRecords.length;
+    const canReview =
+      totalCollected + mistakeCount > 0 && snapshot.reviewPriorityTexts.length > 0;
     const rawPct = grandTotal > 0 ? Math.min(100, (totalCollected / grandTotal) * 100) : 0;
     const pctLabel =
       totalCollected === 0
@@ -387,6 +445,24 @@ export class WordbookModal {
         : rawPct < 0.1
           ? '<0.1%'
           : `${rawPct.toFixed(1)}%`;
+
+    const reviewTip = !canReview
+      ? DISABLED_REVIEW_TIP
+      : mistakeCount > 0
+        ? `优先抽取 ${mistakeCount} 则生疏错词与心头好，现场组一盘温故复习卷`
+        : favCount > 0
+          ? '优先抽取心头好与近期收录词条，现场组一盘温故复习卷'
+          : '按近期收录词条，现场组一盘温故复习卷';
+
+    const mistakeLedgerHtml =
+      mistakeCount > 0
+        ? `
+          <span class="wb-ledger-sep" aria-hidden="true">·</span>
+          <span class="wb-ledger-mistakes">
+            <span>生疏 <strong class="tnum">${mistakeCount}</strong></span>
+          </span>
+        `
+        : '';
 
     const packCellsHtml = snapshot.basePacks
       .map((pack) => {
@@ -419,8 +495,27 @@ export class WordbookModal {
             <span class="wb-ledger-star" aria-hidden="true">${ICONS.starFilled}</span>
             <span>心头好 <strong class="tnum" data-role="wb-summary-fav-count">${favCount}</strong></span>
           </span>
+          ${mistakeLedgerHtml}
         </div>
-        <span class="wb-ledger-pct tnum">收揽 ${pctLabel}</span>
+        <div class="wb-ledger-actions">
+          <span class="wb-ledger-pct tnum">收揽 ${pctLabel}</span>
+          <span
+            class="wb-review-btn-wrap ${canReview ? '' : 'is-disabled'}"
+            ${canReview ? '' : `data-tip="${escapeHtml(DISABLED_REVIEW_TIP)}"`}
+          >
+            <button
+              type="button"
+              class="wb-review-btn ${canReview ? '' : 'is-disabled'}"
+              data-wb-action="start-review"
+              data-tip="${escapeHtml(reviewTip)}"
+              aria-label="${escapeHtml(canReview ? '温故组卷' : DISABLED_REVIEW_TIP)}"
+              ${canReview ? '' : 'disabled'}
+            >
+              <span class="wb-review-btn-icon" aria-hidden="true">${ICONS.brush}</span>
+              <span>温故组卷</span>
+            </button>
+          </span>
+        </div>
       </div>
       <div class="wb-ledger-track" aria-hidden="true">
         <div class="wb-ledger-fill" style="width:${rawPct.toFixed(2)}%"></div>
@@ -437,7 +532,9 @@ export class WordbookModal {
 
     const allActive = this.filterPack === 'all';
     const favActive = this.filterPack === 'favorites';
+    const mistakesActive = this.filterPack === 'mistakes';
     const favCount = snapshot.favRecords.length;
+    const mistakeCount = snapshot.mistakeRecords.length;
 
     const packTabsHtml = snapshot.basePacks
       .map((pack) => {
@@ -491,6 +588,19 @@ export class WordbookModal {
         <span class="wb-filter-label">心头好</span>
         <span class="wb-filter-count tnum" data-role="wb-fav-tab-count">${favCount}</span>
       </button>
+      <button
+        type="button"
+        role="tab"
+        class="wb-filter-tab is-mistakes ${mistakesActive ? 'is-active' : ''} ${mistakeCount > 0 ? 'has-items' : ''}"
+        aria-selected="${mistakesActive ? 'true' : 'false'}"
+        tabindex="${mistakesActive ? '0' : '-1'}"
+        data-wb-filter="mistakes"
+        data-tip="汇总曾答错或请教过的生疏词句，便于重点巩固"
+      >
+        <span class="wb-filter-icon" aria-hidden="true">${ICONS.seal}</span>
+        <span class="wb-filter-label">生疏错词</span>
+        <span class="wb-filter-count tnum" data-role="wb-mistakes-tab-count">${mistakeCount}</span>
+      </button>
       ${packTabsHtml}
     `;
   }
@@ -540,11 +650,62 @@ export class WordbookModal {
       );
     };
 
-    if (snapshot.allRecords.length === 0) {
-      contentEl.innerHTML = renderEmptyFolio({
-        title: '书架虚席，静候墨香',
-        body: '在盘面中填成任意一则成语、诗词、格言、俗语、史典或风物雅称，皆会自动收入此簿，随时展卷温故。',
-      });
+    if (this.filterPack === 'mistakes') {
+      const matchedMistakes = snapshot.mistakeRecords.filter(matchQuery);
+      if (snapshot.mistakeRecords.length === 0) {
+        contentEl.innerHTML = renderEmptyFolio({
+          title: '暂无生疏错词，落笔皆稳',
+          body: '答题时若偶有错落或请教提示，对应词句会自动记入此册，便于日后温故巩固。',
+          actionsHtml:
+            snapshot.allRecords.length > 0
+              ? `
+                <button type="button" class="wb-empty-btn" data-wb-action="browse-all-clear">
+                  浏览全部藏书
+                </button>
+              `
+              : undefined,
+        });
+        return;
+      }
+
+      if (matchedMistakes.length === 0) {
+        contentEl.innerHTML = renderEmptyFolio({
+          title: `生疏错词中未寻得「${escapeHtml(this.searchQuery)}」`,
+          body: '可清空检索查看全部生疏词句，或前往全部藏书中翻检。',
+          actionsHtml: `
+            <button type="button" class="wb-empty-btn" data-wb-action="clear-search">清空检索</button>
+            <button type="button" class="wb-empty-btn is-subtle" data-wb-action="browse-all">在全部藏书中找</button>
+          `,
+        });
+        return;
+      }
+
+      contentEl.innerHTML = `
+        <div class="wb-shelf-intro is-mistakes">
+          <span class="wb-shelf-intro-main">
+            <span class="wb-shelf-intro-icon" aria-hidden="true">${ICONS.seal}</span>
+            <strong>生疏错词</strong>
+            <span class="wb-shelf-intro-desc">朱笔记痕，温故知新</span>
+          </span>
+          <span class="wb-shelf-intro-count tnum">${
+            q
+              ? `匹配 ${matchedMistakes.length} / ${snapshot.mistakeRecords.length} 条`
+              : `待巩固 ${matchedMistakes.length} 条`
+          }</span>
+        </div>
+        <div class="wb-folio-grid">
+          ${matchedMistakes
+            .map((item) =>
+              renderEntryCard(
+                item.record,
+                item.packId,
+                snapshot.favSet.has(item.record.text),
+                snapshot.mistakeCounts.get(item.record.text) ?? 0
+              )
+            )
+            .join('')}
+        </div>
+      `;
       return;
     }
 
@@ -554,11 +715,14 @@ export class WordbookModal {
         contentEl.innerHTML = renderEmptyFolio({
           title: '暂未点藏心头好',
           body: '阅簿之时轻点词卡右上星标，便可将偏爱的佳词名句收归此处，案头常伴细品。',
-          actionsHtml: `
-            <button type="button" class="wb-empty-btn" data-wb-action="browse-all-clear">
-              浏览全部藏书
-            </button>
-          `,
+          actionsHtml:
+            snapshot.allRecords.length > 0
+              ? `
+                <button type="button" class="wb-empty-btn" data-wb-action="browse-all-clear">
+                  浏览全部藏书
+                </button>
+              `
+              : undefined,
         });
         return;
       }
@@ -566,7 +730,7 @@ export class WordbookModal {
       if (matchedFavs.length === 0) {
         contentEl.innerHTML = renderEmptyFolio({
           title: `心头好中未寻得「${escapeHtml(this.searchQuery)}」`,
-          body: '可清空检索查看全部心头好，或前往六大词库藏书中翻检。',
+          body: '可清空检索查看全部心头好，或前往全部藏书中翻检。',
           actionsHtml: `
             <button type="button" class="wb-empty-btn" data-wb-action="clear-search">清空检索</button>
             <button type="button" class="wb-empty-btn is-subtle" data-wb-action="browse-all">在全部藏书中找</button>
@@ -590,10 +754,33 @@ export class WordbookModal {
         </div>
         <div class="wb-folio-grid">
           ${matchedFavs
-            .map((item) => renderEntryCard(item.record, item.packId, true))
+            .map((item) =>
+              renderEntryCard(
+                item.record,
+                item.packId,
+                true,
+                snapshot.mistakeCounts.get(item.record.text) ?? 0
+              )
+            )
             .join('')}
         </div>
       `;
+      return;
+    }
+
+    if (snapshot.allRecords.length === 0) {
+      contentEl.innerHTML = renderEmptyFolio({
+        title: '书架虚席，静候墨香',
+        body: '在盘面中填成任意一则词句，皆会自动收入此簿，随时展卷温故。',
+        actionsHtml:
+          snapshot.mistakeRecords.length > 0
+            ? `
+              <button type="button" class="wb-empty-btn" data-wb-action="browse-mistakes">
+                查看生疏错词（${snapshot.mistakeRecords.length}）
+              </button>
+            `
+            : undefined,
+      });
       return;
     }
 
@@ -610,7 +797,12 @@ export class WordbookModal {
               ? `<div class="wb-shelf-empty">尚待收录${escapeHtml(pack.name)}，游历该词库通关即可自动入簿。</div>`
               : `<div class="wb-folio-grid">${packMatched
                   .map((item) =>
-                    renderEntryCard(item.record, item.packId, snapshot.favSet.has(item.record.text))
+                    renderEntryCard(
+                      item.record,
+                      item.packId,
+                      snapshot.favSet.has(item.record.text),
+                      snapshot.mistakeCounts.get(item.record.text) ?? 0
+                    )
                   )
                   .join('')}</div>`;
 
@@ -672,7 +864,7 @@ export class WordbookModal {
     if (packMatched.length === 0) {
       contentEl.innerHTML = renderEmptyFolio({
         title: `「${escapeHtml(meta.label)}」中未寻得「${escapeHtml(this.searchQuery)}」`,
-        body: '可清空检索阅览本册全部已藏词条，或切回「全部」跨六大词库翻检。',
+        body: '可清空检索阅览本册全部已藏词条，或切回「全部」跨卷翻检。',
         actionsHtml: `
           <button type="button" class="wb-empty-btn" data-wb-action="clear-search">清空检索</button>
           <button type="button" class="wb-empty-btn is-subtle" data-wb-action="browse-all">在全部藏书中找</button>
@@ -703,7 +895,12 @@ export class WordbookModal {
       <div class="wb-folio-grid">
         ${packMatched
           .map((item) =>
-            renderEntryCard(item.record, item.packId, snapshot.favSet.has(item.record.text))
+            renderEntryCard(
+              item.record,
+              item.packId,
+              snapshot.favSet.has(item.record.text),
+              snapshot.mistakeCounts.get(item.record.text) ?? 0
+            )
           )
           .join('')}
       </div>
@@ -723,25 +920,126 @@ function buildCatalogSnapshot(save: SaveData): CatalogSnapshot {
     grandTotal += pack.entries.length;
   }
 
+  const recordsByText = new Map<string, ResolvedRecord>();
   const allRecords: ResolvedRecord[] = Object.values(save.wordbook)
+    .filter((rec): rec is MasteredRecord => Boolean(rec && rec.text))
     .sort((a, b) => b.masteredAt - a.masteredAt)
     .map((record) => {
       const packId = resolveRecordPackId(record, basePackIds, fallbackPackId);
       countsByPack.set(packId, (countsByPack.get(packId) ?? 0) + 1);
-      return { record, packId };
+      const resolved: ResolvedRecord = { record, packId };
+      recordsByText.set(record.text, resolved);
+      return resolved;
     });
 
+  const mistakeCounts = new Map<string, number>();
+  const mistakeRecords: ResolvedRecord[] = [];
+  const rawMistakes = save.mistakeWords ?? {};
+  for (const [text, rawCount] of Object.entries(rawMistakes)) {
+    const count = Math.floor(Number(rawCount));
+    if (!text || !Number.isFinite(count) || count <= 0) continue;
+
+    let resolved = recordsByText.get(text);
+    if (!resolved) {
+      const found = findEntryInPacks(text);
+      if (!found) continue;
+      const packId = basePackIds.has(found.packId) ? found.packId : fallbackPackId;
+      const record: MasteredRecord = {
+        text: found.entry.text,
+        meaning: found.entry.meaning,
+        packId,
+        masteredAt: 0,
+        count: 0,
+      };
+      if (found.entry.origin) record.origin = found.entry.origin;
+      if (found.entry.tag) record.tag = found.entry.tag;
+      resolved = { record, packId };
+      recordsByText.set(text, resolved);
+    }
+
+    mistakeCounts.set(text, count);
+    mistakeRecords.push(resolved);
+  }
+
+  mistakeRecords.sort((a, b) => {
+    const cntDiff =
+      (mistakeCounts.get(b.record.text) ?? 0) - (mistakeCounts.get(a.record.text) ?? 0);
+    if (cntDiff !== 0) return cntDiff;
+    const timeDiff = b.record.masteredAt - a.record.masteredAt;
+    if (timeDiff !== 0) return timeDiff;
+    return a.record.text.localeCompare(b.record.text, 'zh-Hans-CN');
+  });
+
   const favSet = new Set<string>(Array.isArray(save.favorites) ? save.favorites : []);
-  const favRecords = allRecords.filter((item) => favSet.has(item.record.text));
+  const favRecords: ResolvedRecord[] = [];
+  const favAdded = new Set<string>();
+  for (const item of allRecords) {
+    if (favSet.has(item.record.text) && !favAdded.has(item.record.text)) {
+      favAdded.add(item.record.text);
+      favRecords.push(item);
+    }
+  }
+  for (const item of mistakeRecords) {
+    if (favSet.has(item.record.text) && !favAdded.has(item.record.text)) {
+      favAdded.add(item.record.text);
+      favRecords.push(item);
+    }
+  }
+
+  const reviewPriorityTexts = collectReviewPriorityTexts(
+    mistakeRecords,
+    favRecords,
+    allRecords
+  );
 
   return {
     basePacks,
     allRecords,
     favRecords,
+    mistakeRecords,
     favSet,
+    mistakeCounts,
+    recordsByText,
     countsByPack,
     grandTotal,
+    reviewPriorityTexts,
   };
+}
+
+function collectReviewPriorityTexts(
+  mistakeRecords: readonly ResolvedRecord[],
+  favRecords: readonly ResolvedRecord[],
+  allRecords: readonly ResolvedRecord[]
+): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (text: string): boolean => {
+    if (!text || seen.has(text)) return false;
+    seen.add(text);
+    result.push(text);
+    return true;
+  };
+
+  // 1. 优先收录生疏错词（按错次降序）
+  for (const item of mistakeRecords) {
+    if (result.length >= MAX_REVIEW_MISTAKES) break;
+    pushUnique(item.record.text);
+  }
+
+  // 2. 其次收录心头好词条
+  let favAdded = 0;
+  for (const item of favRecords) {
+    if (favAdded >= MAX_REVIEW_FAVORITES || result.length >= MAX_REVIEW_PRIORITY_TOTAL) break;
+    if (pushUnique(item.record.text)) favAdded++;
+  }
+
+  // 3. 补足最近收录的词条（已按 masteredAt 降序）
+  for (const item of allRecords) {
+    if (result.length >= MAX_REVIEW_PRIORITY_TOTAL) break;
+    pushUnique(item.record.text);
+  }
+
+  return result;
 }
 
 function resolveRecordPackId(
@@ -762,9 +1060,14 @@ function resolveRecordPackId(
 function renderEntryCard(
   rec: MasteredRecord,
   resolvedPackId: string,
-  isFavorited: boolean
+  isFavorited: boolean,
+  mistakeCount = 0
 ): string {
   const meta = getPackMeta(resolvedPackId);
+  const mistakeTagHtml =
+    mistakeCount > 0
+      ? `<span class="wb-mistake-tag tnum" aria-label="${escapeHtml(`曾误 ${mistakeCount} 次`)}">曾误 ×${mistakeCount}</span>`
+      : '';
   const tagText = rec.tag?.trim();
   const tagNoteHtml =
     tagText && tagText !== meta.shortName
@@ -787,7 +1090,7 @@ function renderEntryCard(
 
   return `
     <article
-      class="wb-folio-card ${isFavorited ? 'is-favorited' : ''}"
+      class="wb-folio-card ${isFavorited ? 'is-favorited' : ''} ${mistakeCount > 0 ? 'has-mistake' : ''}"
       data-tone="${meta.tone}"
     >
       <div class="wb-card-head">
@@ -799,19 +1102,30 @@ function renderEntryCard(
               data-tone="${meta.tone}"
               aria-label="${escapeHtml(`分类：${meta.label}`)}"
             >${escapeHtml(meta.shortName)}</span>
+            ${mistakeTagHtml}
             ${tagNoteHtml}
             ${revisitHtml}
           </div>
         </div>
-        <button
-          type="button"
-          class="wb-fav-btn ${isFavorited ? 'is-favorited' : ''}"
-          data-wb-action="toggle-favorite"
-          data-word-text="${escapeHtml(rec.text)}"
-          aria-pressed="${isFavorited ? 'true' : 'false'}"
-          aria-label="${escapeHtml(favLabel)}"
-          data-tip="${isFavorited ? '移出心头好' : '收入心头好'}"
-        >${isFavorited ? ICONS.starFilled : ICONS.star}</button>
+        <div class="wb-card-actions">
+          <button
+            type="button"
+            class="wb-share-btn"
+            data-wb-action="share-word"
+            data-word-text="${escapeHtml(rec.text)}"
+            data-tip="为本句制宣纸书签图留念"
+            aria-label="制笺留念"
+          >${ICONS.scroll}</button>
+          <button
+            type="button"
+            class="wb-fav-btn ${isFavorited ? 'is-favorited' : ''}"
+            data-wb-action="toggle-favorite"
+            data-word-text="${escapeHtml(rec.text)}"
+            aria-pressed="${isFavorited ? 'true' : 'false'}"
+            aria-label="${escapeHtml(favLabel)}"
+            data-tip="${isFavorited ? '移出心头好' : '收入心头好'}"
+          >${isFavorited ? ICONS.starFilled : ICONS.star}</button>
+        </div>
       </div>
       <p class="wb-card-meaning">${escapeHtml(rec.meaning)}</p>
       ${originFooterHtml}
@@ -920,7 +1234,8 @@ html[data-theme='night'] .wb-modal-card {
   --wb-tone-bd: var(--wb-tone-jade-bd);
 }
 
-.wb-modal-card [data-tone='seal'] {
+.wb-modal-card [data-tone='seal'],
+.wb-modal-card [data-tone='cinnabar'] {
   --wb-tone: var(--wb-tone-seal);
   --wb-tone-bg: var(--wb-tone-seal-bg);
   --wb-tone-bd: var(--wb-tone-seal-bd);
@@ -1040,7 +1355,7 @@ html[data-theme='night'] .wb-rank-stamp {
 
 .wb-ledger-top {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
@@ -1105,11 +1420,104 @@ html[data-theme='night'] .wb-rank-stamp {
   height: 14px;
 }
 
+.wb-ledger-mistakes {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--ui-text-sm);
+  color: var(--ink-secondary);
+}
+
+.wb-ledger-mistakes strong {
+  font-size: var(--ui-text);
+  color: var(--seal-red);
+}
+
+.wb-ledger-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
 .wb-ledger-pct {
   font-family: var(--font-serif);
   font-size: var(--ui-text-sm);
   color: var(--ink-muted);
   letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.wb-review-btn-wrap {
+  display: inline-flex;
+  align-items: center;
+}
+
+.wb-review-btn-wrap.is-disabled {
+  cursor: not-allowed;
+}
+
+.wb-review-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 5px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--seal-red-deep);
+  background: linear-gradient(
+    155deg,
+    var(--modal-seal-bg-top, var(--seal-red)) 0%,
+    var(--modal-seal-bg-bot, var(--seal-red-deep)) 100%
+  );
+  color: var(--modal-seal-ink, var(--paper-card));
+  font-family: var(--font-serif);
+  font-size: var(--ui-text-sm);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.2;
+  white-space: nowrap;
+  box-shadow:
+    inset 0 0 0 1px var(--gold-border),
+    0 2px 8px var(--seal-red-soft);
+  transition: filter 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
+}
+
+.wb-review-btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.wb-review-btn-icon svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+.wb-review-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow:
+    inset 0 0 0 1px var(--gold),
+    0 4px 12px var(--seal-red-ring);
+  transform: translateY(-1px);
+}
+
+.wb-review-btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.wb-review-btn:disabled {
+  background: var(--paper-bg);
+  color: var(--ink-muted);
+  border-color: var(--paper-border-strong);
+  box-shadow: none;
+  opacity: 0.72;
+  pointer-events: none;
+  cursor: not-allowed;
 }
 
 .wb-ledger-track {
@@ -1258,6 +1666,30 @@ html[data-theme='night'] .wb-ledger-pack {
   border-color: var(--wb-tone-gold-bd);
   background: var(--wb-tone-gold-bg);
   box-shadow: inset 0 -2px 0 var(--wb-tone-gold);
+}
+
+.wb-filter-tab.is-mistakes .wb-filter-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ink-muted);
+  transition: color 0.14s ease;
+}
+
+.wb-filter-tab.is-mistakes .wb-filter-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.wb-filter-tab.is-mistakes.has-items .wb-filter-icon,
+.wb-filter-tab.is-mistakes.is-active .wb-filter-icon {
+  color: var(--seal-red);
+}
+
+.wb-filter-tab.is-mistakes.is-active {
+  color: var(--wb-tone-seal);
+  border-color: var(--wb-tone-seal-bd);
+  background: var(--wb-tone-seal-bg);
+  box-shadow: inset 0 -2px 0 var(--wb-tone-seal);
 }
 
 .wb-filter-tab[data-tone].is-active {
@@ -1409,6 +1841,10 @@ html[data-theme='night'] .wb-ledger-pack {
   align-items: center;
   color: var(--gold);
   transform: translateY(2px);
+}
+
+.wb-shelf-intro.is-mistakes .wb-shelf-intro-icon {
+  color: var(--seal-red);
 }
 
 .wb-shelf-intro-icon svg {
@@ -1599,6 +2035,24 @@ html[data-theme='night'] .wb-ledger-pack {
   white-space: nowrap;
 }
 
+/* 淡朱砂生疏错词小签 */
+.wb-mistake-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-serif);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.35;
+  padding: 1px 6px;
+  border-radius: 3px;
+  color: var(--seal-red);
+  border: 1px solid var(--wb-tone-seal-bd);
+  background: var(--seal-red-soft);
+  white-space: nowrap;
+}
+
 .wb-meta-note {
   font-size: 12px;
   color: var(--ink-muted);
@@ -1616,12 +2070,48 @@ html[data-theme='night'] .wb-ledger-pack {
   color: var(--ink-secondary);
 }
 
-/* 右上心头好星标按钮 */
+/* 右上动作区：制笺留念细线按钮 + 心头好星标按钮 */
+.wb-card-actions {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin: -4px -5px 0 0;
+}
+
+.wb-share-btn {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--paper-border);
+  border-radius: 7px;
+  background: var(--paper-bg-warm);
+  color: var(--ink-secondary);
+  display: grid;
+  place-items: center;
+  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+
+.wb-share-btn svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+.wb-share-btn:hover {
+  color: var(--seal-red);
+  background: var(--seal-red-soft);
+  border-color: var(--wb-tone-seal-bd);
+}
+
+.wb-share-btn:active {
+  transform: scale(0.95);
+}
+
 .wb-fav-btn {
   flex-shrink: 0;
   width: 34px;
   height: 34px;
-  margin: -4px -5px 0 0;
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
@@ -1798,6 +2288,8 @@ html[data-theme='night'] .wb-ledger-pack {
 /* ---------- 键盘焦点与减弱动效 ---------- */
 .wb-filter-tab:focus-visible,
 .wb-ledger-pack:focus-visible,
+.wb-review-btn:focus-visible,
+.wb-share-btn:focus-visible,
 .wb-fav-btn:focus-visible,
 .wb-search-clear:focus-visible,
 .wb-shelf-summary:focus-visible,
@@ -1812,14 +2304,29 @@ html[data-theme='night'] .wb-ledger-pack {
   }
 
   .wb-ledger-fill,
-  .wb-shelf-chevron {
+  .wb-shelf-chevron,
+  .wb-review-btn,
+  .wb-share-btn {
     transition: none;
+  }
+
+  .wb-review-btn:hover:not(:disabled),
+  .wb-share-btn:active {
+    transform: none;
   }
 }
 
 html.reduced-motion .wb-fav-btn.is-pop,
 html[data-reduced-motion='true'] .wb-fav-btn.is-pop {
   animation: none;
+}
+
+html.reduced-motion .wb-review-btn,
+html[data-reduced-motion='true'] .wb-review-btn,
+html.reduced-motion .wb-share-btn,
+html[data-reduced-motion='true'] .wb-share-btn {
+  transition: none;
+  transform: none;
 }
 
 /* ---------- 移动端竖屏与横屏适配 ---------- */
@@ -1836,6 +2343,17 @@ html[data-reduced-motion='true'] .wb-fav-btn.is-pop {
   .wb-ledger {
     padding: 10px 11px;
     gap: 7px;
+  }
+
+  .wb-ledger-actions {
+    width: 100%;
+    margin-left: 0;
+    justify-content: space-between;
+  }
+
+  .wb-review-btn {
+    min-height: 36px;
+    padding: 6px 13px;
   }
 
   .wb-ledger-packs {
@@ -1871,6 +2389,15 @@ html[data-reduced-motion='true'] .wb-fav-btn.is-pop {
     padding: 12px 13px 11px 14px;
   }
 
+  .wb-card-actions {
+    gap: 4px;
+  }
+
+  .wb-share-btn {
+    width: 36px;
+    height: 36px;
+  }
+
   .wb-fav-btn {
     width: 38px;
     height: 38px;
@@ -1889,6 +2416,12 @@ html[data-reduced-motion='true'] .wb-fav-btn.is-pop {
   .wb-modal-body {
     padding: 10px 14px 14px;
     gap: 8px;
+  }
+
+  .wb-ledger-actions {
+    width: auto;
+    margin-left: auto;
+    justify-content: flex-end;
   }
 
   .wb-ledger-packs {

@@ -1,4 +1,4 @@
-import type { ClueMode, FontSizeMode, SaveData, ThemeId } from '../types.ts';
+import type { ClueMode, FontSizeMode, JudgeMode, SaveData, ThemeId } from '../types.ts';
 import { isThemeFreeUnlocked, THEMES, type ThemeDef } from '../data/themes.ts';
 import { getStudyItem, STUDY_ITEMS, type StudyItemDef } from '../data/studyItems.ts';
 import {
@@ -17,7 +17,12 @@ import {
   toggleEquipStudyItem,
   unlockStudyItemInSave,
 } from '../storage/save.ts';
-import { ICONS, STUDY_BANNER_SVG, STUDY_ITEM_SVGS } from './icons.ts';
+import { ICONS, STUDY_ITEM_SVGS } from './icons.ts';
+import {
+  bindStudySceneInteractions,
+  renderInteractiveStudyScene,
+  type StudySceneInteractInfo,
+} from './studyScene.ts';
 
 export type StudyTab = 'studio' | 'artifacts' | 'seals';
 
@@ -25,8 +30,11 @@ export interface StudyModalCallbacks {
   onApplyTheme: (theme: ThemeId) => void;
   onFontScaleChange: (mode: FontSizeMode) => void;
   onClueModeChange: (mode: ClueMode) => void;
+  onJudgeModeChange?: (mode: JudgeMode) => void;
+  onToggleExamDecoys?: (enabled: boolean) => void;
   onToggleAmbient: (enabled: boolean) => void;
   onToggleReducedMotion: (enabled: boolean) => void;
+  onSceneInteract?: (info: StudySceneInteractInfo) => void;
   onSaveChanged: () => void;
   onToast: (msg: string) => void;
   onPlaySealSound?: () => void;
@@ -35,6 +43,7 @@ export interface StudyModalCallbacks {
 
 type SealFilter = 'all' | AchievementCategory;
 
+const DIORAMA_STYLE_ID = 'wc-study-diorama-styles';
 const TAB_ORDER: readonly StudyTab[] = ['studio', 'artifacts', 'seals'];
 
 const FONT_OPTIONS: readonly { mode: FontSizeMode; label: string }[] = [
@@ -46,6 +55,11 @@ const FONT_OPTIONS: readonly { mode: FontSizeMode; label: string }[] = [
 const CLUE_OPTIONS: readonly { mode: ClueMode; label: string }[] = [
   { mode: 'meaning', label: '读义猜词（默认）' },
   { mode: 'hidden', label: '隐谜自考' },
+];
+
+const JUDGE_OPTIONS: readonly { mode: JudgeMode; label: string }[] = [
+  { mode: 'immediate', label: '落字即判（温和）' },
+  { mode: 'exam', label: '殿试盲考（+50%币）' },
 ];
 
 const SCHOLAR_EPITHETS: Readonly<Record<number, string>> = {
@@ -150,8 +164,12 @@ export class StudyModal {
       </div>
     `;
 
+    ensureStudyDioramaStyles();
     root.appendChild(this.backdrop);
     this.bindEvents();
+    bindStudySceneInteractions(this.backdrop, (info) => {
+      this.callbacks.onSceneInteract?.(info);
+    });
   }
 
   open(initialTab?: StudyTab): void {
@@ -266,6 +284,12 @@ export class StudyModal {
       case 'set-clue-mode':
         this.handleSetClueMode(el.dataset.clueMode);
         break;
+      case 'set-judge-mode':
+        this.handleSetJudgeMode(el.dataset.judgeMode);
+        break;
+      case 'toggle-exam-decoys':
+        this.handleToggleExamDecoys();
+        break;
       case 'toggle-ambient':
         this.handleToggleAmbient();
         break;
@@ -375,6 +399,40 @@ export class StudyModal {
     this.callbacks.onSaveChanged();
     this.callbacks.onToast(
       rawMode === 'meaning' ? '已切为「读义猜词」模式' : '已切为「隐谜自考」盲填模式'
+    );
+    this.render(false);
+  }
+
+  private handleSetJudgeMode(rawMode: string | undefined): void {
+    if (!isJudgeMode(rawMode)) return;
+    const save = this.getSave();
+    if (save.judgeMode === rawMode) return;
+
+    save.judgeMode = rawMode;
+    persistSaveData(save);
+    this.callbacks.onJudgeModeChange?.(rawMode);
+    this.callbacks.onSaveChanged();
+    this.callbacks.onToast(
+      rawMode === 'exam'
+        ? '已切为「殿试盲考」，通关墨韵币增益 50%'
+        : '已切为「落字即判」温和判法'
+    );
+    this.render(false);
+  }
+
+  private handleToggleExamDecoys(): void {
+    const save = this.getSave();
+    const next = !save.examDecoys;
+    save.examDecoys = next;
+    persistSaveData(save);
+    this.callbacks.onToggleExamDecoys?.(next);
+    this.callbacks.onSaveChanged();
+    this.callbacks.onToast(
+      next
+        ? save.judgeMode === 'exam'
+          ? '已开启殿试干扰字，字盘将增设 2 枚混淆活字'
+          : '已开启殿试干扰字（切至殿试盲考后生效）'
+        : '已关闭殿试干扰字'
     );
     this.render(false);
   }
@@ -649,10 +707,26 @@ export class StudyModal {
       `;
     }).join('');
 
+    const currentJudgeMode: JudgeMode = save.judgeMode === 'exam' ? 'exam' : 'immediate';
+    const judgeBtnsHtml = JUDGE_OPTIONS.map((opt) => {
+      const active = currentJudgeMode === opt.mode;
+      return `
+        <button
+          type="button"
+          class="study-seg-btn ${active ? 'is-active' : ''}"
+          role="radio"
+          aria-checked="${active}"
+          data-study-action="set-judge-mode"
+          data-judge-mode="${opt.mode}"
+        >${opt.label}</button>
+      `;
+    }).join('');
+    const examDecoysOn = Boolean(save.examDecoys);
+
     return `
       <div class="study-panel study-panel-studio" role="tabpanel" aria-label="雅境与设">
         <section class="study-hero" aria-label="书斋案头风貌">
-          <div class="study-hero-art">${STUDY_BANNER_SVG}</div>
+          ${renderInteractiveStudyScene(save)}
           <div class="study-hero-bar">
             <div class="study-hero-identity">
               <span class="study-hero-rank-seal" data-tone="${rank.current.tone}">${escapeHtml(rank.current.name)}</span>
@@ -679,7 +753,7 @@ export class StudyModal {
         <section class="study-section study-prefs-section" aria-label="书案偏好">
           <div class="study-section-head">
             <h3 class="study-section-title">书案偏好</h3>
-            <span class="study-section-meta">阅卷字号、谜面与声画静气</span>
+            <span class="study-section-meta">阅卷字号、判法谜面与声画静气</span>
           </div>
           <div class="study-prefs-list">
             <div class="study-pref-row">
@@ -703,6 +777,40 @@ export class StudyModal {
                 <div class="study-segmented" role="radiogroup" aria-label="线索谜面">
                   ${clueBtnsHtml}
                 </div>
+              </div>
+            </div>
+
+            <div class="study-pref-row">
+              <div class="study-pref-info">
+                <div class="study-pref-title">阅卷判法</div>
+                <div class="study-pref-desc">殿试模式不提前揭示单字正误，成词或点击『朱批阅卷』统一批红，通关墨韵币增益 50%</div>
+              </div>
+              <div class="study-pref-control">
+                <div class="study-segmented" role="radiogroup" aria-label="阅卷判法">
+                  ${judgeBtnsHtml}
+                </div>
+              </div>
+            </div>
+
+            <div class="study-pref-row">
+              <div class="study-pref-info">
+                <div class="study-pref-title">殿试干扰字</div>
+                <div class="study-pref-desc">仅殿试盲考常规/雅卷生效，字盘增设 2 枚混淆活字增添推敲乐趣</div>
+              </div>
+              <div class="study-pref-control">
+                <button
+                  type="button"
+                  class="study-switch ${examDecoysOn ? 'is-on' : ''}"
+                  role="switch"
+                  aria-checked="${examDecoysOn}"
+                  aria-label="殿试干扰字"
+                  data-study-action="toggle-exam-decoys"
+                >
+                  <span class="study-switch-track" aria-hidden="true">
+                    <span class="study-switch-thumb"></span>
+                  </span>
+                  <span class="study-switch-state">${examDecoysOn ? '已开启' : '已关闭'}</span>
+                </button>
               </div>
             </div>
 
@@ -1165,6 +1273,10 @@ function isClueMode(val: string | undefined): val is ClueMode {
   return val === 'meaning' || val === 'hidden';
 }
 
+function isJudgeMode(val: string | undefined): val is JudgeMode {
+  return val === 'immediate' || val === 'exam';
+}
+
 function isSealFilter(val: string): val is SealFilter {
   if (val === 'all') return true;
   return ACHIEVEMENT_CATEGORIES.some((cat) => cat.id === val);
@@ -1177,3 +1289,367 @@ function escapeHtml(text: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 }
+
+function ensureStudyDioramaStyles(): void {
+  if (typeof document === 'undefined') return;
+  if (document.getElementById(DIORAMA_STYLE_ID)) return;
+
+  const style = document.createElement('style');
+  style.id = DIORAMA_STYLE_ID;
+  style.textContent = STUDY_DIORAMA_STYLES;
+  document.head.appendChild(style);
+}
+
+const STUDY_DIORAMA_STYLES = `
+/* ==================== 互动实景兰亭书斋画卷（宋韵全息 SVG · 纯主题变量） ==================== */
+.study-diorama {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--paper-border);
+  background: var(--paper-card);
+}
+
+.diorama-stage-canvas {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 760 / 230;
+  overflow: hidden;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--paper-bg-warm) 84%, var(--paper-card)) 0%,
+    var(--paper-card) 100%
+  );
+}
+
+.diorama-stage-canvas::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--paper-border-strong) 32%, transparent);
+  pointer-events: none;
+}
+
+.diorama-stage-canvas .diorama-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 可赏玩雅器与花窗交互态 */
+.study-diorama .diorama-item.is-clickable {
+  cursor: pointer;
+  outline: none;
+  transition:
+    opacity 0.22s ease,
+    filter 0.22s ease,
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.study-diorama .diorama-item.is-clickable:hover {
+  filter: brightness(1.06) drop-shadow(0 0 6px color-mix(in srgb, var(--gold) 44%, transparent));
+}
+
+.study-diorama .diorama-item.is-clickable:not(.diorama-window):hover {
+  transform: translateY(-2px);
+}
+
+.study-diorama .diorama-item.is-clickable:focus-visible {
+  filter: brightness(1.08) drop-shadow(0 0 7px color-mix(in srgb, var(--seal-red) 56%, transparent));
+}
+
+.study-diorama .diorama-item.is-clickable:not(.diorama-window):focus-visible {
+  transform: translateY(-2px);
+}
+
+/* 已藏未陈设器物：静置温润浅透，悬停或把玩时恢复满色 */
+.study-diorama .diorama-item.is-collected {
+  opacity: 0.78;
+}
+
+.study-diorama .diorama-item.is-collected:hover,
+.study-diorama .diorama-item.is-collected:focus-visible,
+.study-diorama .diorama-item.is-collected.is-plucked {
+  opacity: 1;
+}
+
+/* 已陈设案头器物柔光微息 */
+.study-diorama .diorama-equip-aura {
+  animation: wc-diorama-aura 4.2s ease-in-out infinite;
+}
+
+@keyframes wc-diorama-aura {
+  0%,
+  100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* 轻点把玩：清雅轻跃微光动效 */
+.study-diorama .diorama-item.is-plucked {
+  animation: wc-diorama-pluck 0.62s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.study-diorama .diorama-item.diorama-window.is-plucked {
+  animation: wc-diorama-window-glow 0.62s ease-out both;
+}
+
+@keyframes wc-diorama-pluck {
+  0% {
+    transform: translateY(0) scale(1);
+    filter: brightness(1);
+  }
+  28% {
+    transform: translateY(-5px) scale(1.045);
+    filter: brightness(1.14) drop-shadow(0 0 10px color-mix(in srgb, var(--gold) 68%, transparent));
+  }
+  62% {
+    transform: translateY(-1.5px) scale(1.015);
+    filter: brightness(1.07) drop-shadow(0 0 6px color-mix(in srgb, var(--jade) 42%, transparent));
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    filter: brightness(1);
+  }
+}
+
+@keyframes wc-diorama-window-glow {
+  0% {
+    filter: brightness(1);
+  }
+  35% {
+    filter: brightness(1.1) drop-shadow(0 0 10px color-mix(in srgb, var(--gold) 52%, transparent));
+  }
+  100% {
+    filter: brightness(1);
+  }
+}
+
+/* 画卷下方雅境题跋与赏玩短句栏 */
+.diorama-caption-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 16px 11px;
+  border-top: 1px solid var(--paper-border);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--paper-bg-warm) 62%, var(--paper-surface)) 0%,
+    var(--paper-surface) 100%
+  );
+}
+
+.diorama-caption-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.diorama-stage-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 4px;
+  font-family: var(--font-serif);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.4;
+  border: 1px solid var(--paper-border-strong);
+  background: var(--paper-anchor);
+  color: var(--ink-primary);
+}
+
+.diorama-stage-badge[data-stage='0'] {
+  border-color: var(--jade-border);
+  background: var(--bamboo-soft);
+  color: var(--bamboo);
+}
+
+.diorama-stage-badge[data-stage='1'] {
+  border-color: var(--jade-border);
+  background: var(--jade-soft);
+  color: var(--jade);
+}
+
+.diorama-stage-badge[data-stage='2'] {
+  border-color: var(--gold-border);
+  background: var(--gold-soft);
+  color: var(--gold);
+}
+
+.diorama-stage-badge[data-stage='3'] {
+  border-color: var(--seal-red-deep);
+  background: linear-gradient(155deg, var(--modal-seal-bg-top) 0%, var(--modal-seal-bg-bot) 100%);
+  color: var(--modal-seal-ink);
+  box-shadow: 0 1px 5px var(--seal-red-soft);
+}
+
+.diorama-stage-subtitle {
+  font-family: var(--font-serif);
+  font-size: 13px;
+  color: var(--ink-secondary);
+  letter-spacing: 0.04em;
+}
+
+.diorama-item-count {
+  margin-left: auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--paper-border);
+  background: var(--paper-card);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.diorama-caption-quote {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  column-gap: 5px;
+  row-gap: 2px;
+  padding: 7px 11px;
+  border-radius: 7px;
+  border: 1px dashed var(--paper-border);
+  background: color-mix(in srgb, var(--paper-card) 84%, transparent);
+  font-size: var(--ui-text-sm);
+  color: var(--ink-muted);
+  line-height: 1.5;
+  transition:
+    border-color 0.2s ease,
+    background-color 0.2s ease,
+    color 0.2s ease;
+}
+
+.diorama-caption-quote.is-active {
+  border-style: solid;
+  border-color: var(--gold-border);
+  background: color-mix(in srgb, var(--gold-soft) 36%, var(--paper-card));
+  color: var(--ink-primary);
+}
+
+.diorama-caption-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--gold);
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+
+.diorama-caption-icon svg {
+  display: block;
+  width: 1em;
+  height: 1em;
+}
+
+.diorama-caption-source {
+  font-family: var(--font-serif);
+  font-weight: 700;
+  color: var(--seal-red);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.diorama-caption-source[hidden] {
+  display: none;
+}
+
+.diorama-caption-text {
+  font-family: var(--font-serif);
+  letter-spacing: 0.03em;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.diorama-caption-text.is-entering {
+  animation: wc-diorama-caption-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes wc-diorama-caption-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (max-width: 720px) {
+  .diorama-caption-bar {
+    padding: 9px 13px 10px;
+    gap: 6px;
+  }
+
+  .diorama-caption-quote {
+    padding: 6px 10px;
+  }
+}
+
+@media (max-width: 480px) {
+  .diorama-caption-bar {
+    padding: 8px 11px 9px;
+  }
+
+  .diorama-item-count {
+    margin-left: 0;
+  }
+}
+
+/* 减弱动效护眼兼容（系统偏好 + 书案偏好开关） */
+@media (prefers-reduced-motion: reduce) {
+  .study-diorama .diorama-item.is-clickable,
+  .study-diorama .diorama-caption-quote {
+    transition: none !important;
+  }
+
+  .study-diorama .diorama-item.is-clickable:not(.diorama-window):hover,
+  .study-diorama .diorama-item.is-clickable:not(.diorama-window):focus-visible {
+    transform: none !important;
+  }
+
+  .study-diorama .diorama-item.is-plucked,
+  .study-diorama .diorama-item.diorama-window.is-plucked,
+  .study-diorama .diorama-equip-aura,
+  .study-diorama .diorama-caption-text.is-entering {
+    animation: none !important;
+  }
+}
+
+html[data-reduced-motion]:not([data-reduced-motion='false']) .study-diorama .diorama-item.is-clickable,
+html[data-reduced-motion]:not([data-reduced-motion='false']) .study-diorama .diorama-caption-quote,
+html.reduced-motion .study-diorama .diorama-item.is-clickable,
+html.reduced-motion .study-diorama .diorama-caption-quote {
+  transition: none !important;
+}
+
+html[data-reduced-motion]:not([data-reduced-motion='false']) .study-diorama .diorama-item.is-clickable:not(.diorama-window):hover,
+html[data-reduced-motion]:not([data-reduced-motion='false']) .study-diorama .diorama-item.is-clickable:not(.diorama-window):focus-visible,
+html.reduced-motion .study-diorama .diorama-item.is-clickable:not(.diorama-window):hover,
+html.reduced-motion .study-diorama .diorama-item.is-clickable:not(.diorama-window):focus-visible {
+  transform: none !important;
+}
+
+html[data-reduced-motion]:not([data-reduced-motion='false']) .study-diorama .diorama-item.is-plucked,
+html[data-reduced-motion]:not([data-reduced-motion='false']) .study-diorama .diorama-item.diorama-window.is-plucked,
+html[data-reduced-motion]:not([data-reduced-motion='false']) .study-diorama .diorama-equip-aura,
+html[data-reduced-motion]:not([data-reduced-motion='false']) .study-diorama .diorama-caption-text.is-entering,
+html.reduced-motion .study-diorama .diorama-item.is-plucked,
+html.reduced-motion .study-diorama .diorama-item.diorama-window.is-plucked,
+html.reduced-motion .study-diorama .diorama-equip-aura,
+html.reduced-motion .study-diorama .diorama-caption-text.is-entering {
+  animation: none !important;
+}
+`;

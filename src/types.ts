@@ -9,9 +9,12 @@ export type ClueMode = 'meaning' | 'hidden';
 /** 传统画论三品评级：妙品(零错零提示) / 精品(极少失误) / 雅品(顺利通关) */
 export type LevelRating = 'miao' | 'jing' | 'ya';
 
-export type GameMode = 'pack' | 'daily' | 'scroll' | 'rush';
+export type GameMode = 'pack' | 'daily' | 'scroll' | 'rush' | 'feihua' | 'review';
 
-export type PackTone = 'jade' | 'seal' | 'gold' | 'indigo' | 'plum' | 'bamboo';
+/** 判错节奏：immediate（落字即判，适老温和） / exam（殿试盲考，成词或阅卷后统一朱批） */
+export type JudgeMode = 'immediate' | 'exam';
+
+export type PackTone = 'jade' | 'seal' | 'gold' | 'indigo' | 'plum' | 'bamboo' | 'cinnabar';
 
 export interface WordEntry {
   /** Pure Chinese characters (no punctuation or spaces) */
@@ -63,6 +66,8 @@ export interface PuzzleCell {
 export interface CandidateTile {
   tileId: string;
   char: string;
+  /** Optional decoy tile added in Exam ("殿试盲考") mode */
+  isDecoy?: boolean;
 }
 
 export interface GeneratedPuzzle {
@@ -114,6 +119,32 @@ export interface ScrollProgressState {
   ratings: Record<number, LevelRating>;
 }
 
+export interface FeihuaProgressState {
+  unlockedTier: number;
+  completedTiers: number[];
+  ratings: Record<number, LevelRating>;
+}
+
+export interface DailyQuestItemState {
+  id: string;
+  progress: number;
+  claimed: boolean;
+}
+
+export interface DailyQuestsState {
+  dateKey: string;
+  items: DailyQuestItemState[];
+  bonusClaimed: boolean;
+}
+
+export interface DailyFortuneState {
+  dateKey: string;
+  drawn: boolean;
+  entryText: string;
+  grade: string;
+  rewardCoins: number;
+}
+
 export interface AchievementProgressState {
   unlockedAt: number;
   claimed: boolean;
@@ -129,6 +160,9 @@ export interface PlayerStats {
   rushGamesPlayed: number;
   totalHintsUsed: number;
   dualIntersections: number;
+  examLevelsCleared: number;
+  feihuaCleared: number;
+  reviewCleared: number;
 }
 
 export interface DailyState {
@@ -152,13 +186,21 @@ export interface SaveData {
   /* --- Extended mature game progression fields (backward-compatible defaults in normalizeSaveData) --- */
   theme: ThemeId;
   clueMode: ClueMode;
+  judgeMode: JudgeMode;
+  examDecoys: boolean;
   reducedMotion: boolean;
   ambientMusic: boolean;
+  onboardingDone: boolean;
   unlockedThemes: ThemeId[];
   studyItems: string[];
   equippedStudyItems: string[];
   scrolls: Record<string, ScrollProgressState>;
+  feihua: Record<string, FeihuaProgressState>;
+  dailyQuests: DailyQuestsState;
+  dailyFortune: DailyFortuneState;
   achievements: Record<string, AchievementProgressState>;
   favorites: string[];
+  /** Word texts where player made mistakes or used hints (powers "温故组卷" review mode) */
+  mistakeWords: Record<string, number>;
   stats: PlayerStats;
 }

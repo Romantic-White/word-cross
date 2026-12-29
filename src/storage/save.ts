@@ -1,8 +1,12 @@
 import type {
   AchievementProgressState,
   ClueMode,
+  DailyFortuneState,
+  DailyQuestsState,
   DailyState,
+  FeihuaProgressState,
   FontSizeMode,
+  JudgeMode,
   LevelRating,
   MasteredRecord,
   PackProgressState,
@@ -28,6 +32,7 @@ const KNOWN_PACK_IDS = [
   'folklore',
   'history',
   'culture',
+  'couplets',
   'mixed',
 ] as const;
 
@@ -68,6 +73,27 @@ export function createDefaultStats(): PlayerStats {
     rushGamesPlayed: 0,
     totalHintsUsed: 0,
     dualIntersections: 0,
+    examLevelsCleared: 0,
+    feihuaCleared: 0,
+    reviewCleared: 0,
+  };
+}
+
+export function createDefaultDailyQuests(dateKey = ''): DailyQuestsState {
+  return {
+    dateKey,
+    items: [],
+    bonusClaimed: false,
+  };
+}
+
+export function createDefaultDailyFortune(dateKey = ''): DailyFortuneState {
+  return {
+    dateKey,
+    drawn: false,
+    entryText: '',
+    grade: '',
+    rewardCoins: 0,
   };
 }
 
@@ -88,14 +114,21 @@ export function createDefaultSave(): SaveData {
     wordbook: {},
     theme: 'xuan',
     clueMode: 'meaning',
+    judgeMode: 'immediate',
+    examDecoys: false,
     reducedMotion: false,
     ambientMusic: false,
+    onboardingDone: false,
     unlockedThemes: [...DEFAULT_UNLOCKED_THEMES],
     studyItems: [...DEFAULT_STUDY_ITEMS],
     equippedStudyItems: [...DEFAULT_STUDY_ITEMS],
     scrolls: {},
+    feihua: {},
+    dailyQuests: createDefaultDailyQuests(),
+    dailyFortune: createDefaultDailyFortune(),
     achievements: {},
     favorites: [],
+    mistakeWords: {},
     stats: createDefaultStats(),
   };
 }
@@ -263,6 +296,10 @@ export function normalizeSaveData(raw: unknown): SaveData {
 
   const clueMode: ClueMode =
     parsed.clueMode === 'hidden' || parsed.clueMode === 'meaning' ? parsed.clueMode : 'meaning';
+  const judgeMode: JudgeMode =
+    parsed.judgeMode === 'exam' || parsed.judgeMode === 'immediate'
+      ? parsed.judgeMode
+      : 'immediate';
 
   const studyItemSet = new Set<string>(DEFAULT_STUDY_ITEMS);
   if (Array.isArray(parsed.studyItems)) {
@@ -303,6 +340,71 @@ export function normalizeSaveData(raw: unknown): SaveData {
     }
   }
 
+  const feihua: Record<string, FeihuaProgressState> = {};
+  if (parsed.feihua && typeof parsed.feihua === 'object' && !Array.isArray(parsed.feihua)) {
+    for (const [ch, fv] of Object.entries(parsed.feihua)) {
+      if (!fv || typeof fv !== 'object' || Array.isArray(fv) || !ch) continue;
+      const completedTiers = Array.isArray(fv.completedTiers)
+        ? Array.from(
+            new Set(
+              fv.completedTiers
+                .map((n) => Math.floor(Number(n)))
+                .filter((n) => Number.isFinite(n) && n >= 1 && n <= 10)
+            )
+          ).sort((a, b) => a - b)
+        : [];
+      const maxTier = completedTiers.length > 0 ? completedTiers[completedTiers.length - 1] : 0;
+      const unlockedTier = Math.max(1, Math.min(5, Math.max(maxTier + 1, nonNegInt(fv.unlockedTier, 1))));
+      feihua[ch] = {
+        unlockedTier,
+        completedTiers,
+        ratings: sanitizeRatings(fv.ratings),
+      };
+    }
+  }
+
+  const rawDq =
+    parsed.dailyQuests && typeof parsed.dailyQuests === 'object' && !Array.isArray(parsed.dailyQuests)
+      ? parsed.dailyQuests
+      : null;
+  const dailyQuests: DailyQuestsState = {
+    dateKey: rawDq && typeof rawDq.dateKey === 'string' ? rawDq.dateKey : '',
+    items:
+      rawDq && Array.isArray(rawDq.items)
+        ? rawDq.items
+            .filter(
+              (it): it is { id: string; progress: number; claimed: boolean } =>
+                Boolean(it && typeof it.id === 'string')
+            )
+            .map((it) => ({
+              id: it.id,
+              progress: nonNegInt(it.progress, 0),
+              claimed: Boolean(it.claimed),
+            }))
+        : [],
+    bonusClaimed: Boolean(rawDq?.bonusClaimed),
+  };
+
+  const rawDf =
+    parsed.dailyFortune && typeof parsed.dailyFortune === 'object' && !Array.isArray(parsed.dailyFortune)
+      ? parsed.dailyFortune
+      : null;
+  const dailyFortune: DailyFortuneState = {
+    dateKey: rawDf && typeof rawDf.dateKey === 'string' ? rawDf.dateKey : '',
+    drawn: Boolean(rawDf?.drawn),
+    entryText: rawDf && typeof rawDf.entryText === 'string' ? rawDf.entryText : '',
+    grade: rawDf && typeof rawDf.grade === 'string' ? rawDf.grade : '',
+    rewardCoins: nonNegInt(rawDf?.rewardCoins, 0),
+  };
+
+  const mistakeWords: Record<string, number> = {};
+  if (parsed.mistakeWords && typeof parsed.mistakeWords === 'object' && !Array.isArray(parsed.mistakeWords)) {
+    for (const [text, cnt] of Object.entries(parsed.mistakeWords)) {
+      const n = nonNegInt(cnt, 0);
+      if (text && n > 0) mistakeWords[text] = n;
+    }
+  }
+
   const achievements: Record<string, AchievementProgressState> = {};
   if (parsed.achievements && typeof parsed.achievements === 'object' && !Array.isArray(parsed.achievements)) {
     for (const [aid, av] of Object.entries(parsed.achievements)) {
@@ -333,7 +435,13 @@ export function normalizeSaveData(raw: unknown): SaveData {
     rushGamesPlayed: nonNegInt(rawStats.rushGamesPlayed, 0),
     totalHintsUsed: nonNegInt(rawStats.totalHintsUsed, 0),
     dualIntersections: nonNegInt(rawStats.dualIntersections, 0),
+    examLevelsCleared: nonNegInt(rawStats.examLevelsCleared, 0),
+    feihuaCleared: nonNegInt(rawStats.feihuaCleared, 0),
+    reviewCleared: nonNegInt(rawStats.reviewCleared, 0),
   };
+
+  const hasClearedHistory =
+    Object.values(packs).some((p) => p.completedLevels.length > 0) || completedDates.length > 0;
 
   return {
     version: 1,
@@ -347,14 +455,21 @@ export function normalizeSaveData(raw: unknown): SaveData {
     wordbook,
     theme,
     clueMode,
+    judgeMode,
+    examDecoys: Boolean(parsed.examDecoys),
     reducedMotion: Boolean(parsed.reducedMotion),
     ambientMusic: Boolean(parsed.ambientMusic),
+    onboardingDone: Boolean(parsed.onboardingDone) || hasClearedHistory,
     unlockedThemes,
     studyItems,
     equippedStudyItems,
     scrolls,
+    feihua,
+    dailyQuests,
+    dailyFortune,
     achievements,
     favorites,
+    mistakeWords,
     stats,
   };
 }
@@ -466,4 +581,46 @@ export function toggleEquipStudyItem(save: SaveData, itemId: string): boolean {
   }
   save.equippedStudyItems.push(itemId);
   return true;
+}
+
+export function getFeihuaProgress(save: SaveData, lingChar: string): FeihuaProgressState {
+  if (!save.feihua[lingChar]) {
+    save.feihua[lingChar] = {
+      unlockedTier: 1,
+      completedTiers: [],
+      ratings: {},
+    };
+  }
+  return save.feihua[lingChar];
+}
+
+export function recordFeihuaTierComplete(
+  save: SaveData,
+  lingChar: string,
+  tier: number,
+  maxTiers: number,
+  rating: LevelRating
+): { firstClear: boolean; charMastered: boolean } {
+  const st = getFeihuaProgress(save, lingChar);
+  const wasMastered = st.completedTiers.length >= maxTiers;
+  const firstClear = !st.completedTiers.includes(tier);
+  if (firstClear) {
+    st.completedTiers.push(tier);
+    st.completedTiers.sort((a, b) => a - b);
+  }
+  st.unlockedTier = Math.min(maxTiers, Math.max(st.unlockedTier, tier + 1));
+  st.ratings[tier] = pickBetterRating(st.ratings[tier], rating);
+  const charMastered = !wasMastered && st.completedTiers.length >= maxTiers;
+  return { firstClear, charMastered };
+}
+
+export function recordWordMistake(save: SaveData, wordText: string): void {
+  if (!wordText) return;
+  save.mistakeWords[wordText] = (save.mistakeWords[wordText] ?? 0) + 1;
+}
+
+export function clearWordMistake(save: SaveData, wordText: string): void {
+  if (save.mistakeWords[wordText]) {
+    delete save.mistakeWords[wordText];
+  }
 }

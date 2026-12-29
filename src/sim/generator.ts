@@ -108,8 +108,14 @@ function getLevelParams(
   const lv = Math.max(1, Math.floor(level));
   const isMilestone = lv >= 10 && lv % 10 === 0;
 
-  // Composite / multi-source packs (mixed, themed scrolls, review)
-  if (pack.isComposite || pack.id === 'mixed' || pack.id.startsWith('scroll:')) {
+  // Composite / multi-source packs (mixed, themed scrolls, feihua, review)
+  if (
+    pack.isComposite ||
+    pack.id === 'mixed' ||
+    pack.id.startsWith('scroll:') ||
+    pack.id.startsWith('feihua:') ||
+    pack.id === 'review'
+  ) {
     let targetWords = 3;
     if (lv === 1) targetWords = 3;
     else if (lv <= 3) targetWords = 4;
@@ -434,7 +440,12 @@ function finalizePuzzle(
       entry: w.entry,
       packId:
         w.entry.sourcePackId ??
-        (pack.id === 'mixed' || pack.id === 'daily' || pack.id.startsWith('scroll:') || pack.id === 'rush'
+        (pack.id === 'mixed' ||
+        pack.id === 'daily' ||
+        pack.id.startsWith('scroll:') ||
+        pack.id.startsWith('feihua:') ||
+        pack.id === 'rush' ||
+        pack.id === 'review'
           ? 'idioms'
           : pack.id),
       row: w.row - minR,
@@ -749,4 +760,154 @@ export function generateRushPuzzle(
   }
 
   throw new Error(`Failed to generate valid rush puzzle for round=${safeRound}`);
+}
+
+/**
+ * Appends deterministic, plausible Chinese decoy tiles for Exam ("殿试盲考") mode.
+ * Returns a fresh candidates array without mutating the base validated puzzle.
+ */
+export function buildCandidatesWithDecoys(
+  puzzle: GeneratedPuzzle,
+  sourceEntries: readonly WordEntry[],
+  decoyCount = 2
+): CandidateTile[] {
+  const safeCount = Math.max(0, Math.min(4, Math.floor(decoyCount)));
+  if (safeCount === 0) return puzzle.candidates;
+
+  const blankChars = new Set(puzzle.blankKeys.map((k) => puzzle.cells[k].solution));
+  const usedChars = new Set<string>(blankChars);
+  for (const w of puzzle.words) {
+    for (const ch of w.entry.text) usedChars.add(ch);
+  }
+
+  const rng = new SeededRandom(puzzle.seed ^ 0x5bd1e995);
+  const decoyPool: string[] = [];
+  const sampleLimit = Math.min(sourceEntries.length, 240);
+  const stride = Math.max(1, Math.floor(sourceEntries.length / Math.max(1, sampleLimit)));
+
+  for (let i = 0; i < sourceEntries.length && decoyPool.length < 40; i += stride) {
+    const entry = sourceEntries[(i + rng.int(stride)) % sourceEntries.length];
+    for (const ch of entry.text) {
+      if (!usedChars.has(ch) && !decoyPool.includes(ch)) {
+        decoyPool.push(ch);
+        if (decoyPool.length >= 40) break;
+      }
+    }
+  }
+
+  const fallbackChars = ['风', '云', '花', '月', '山', '水', '心', '明', '春', '秋', '玉', '青'];
+  for (const ch of fallbackChars) {
+    if (!usedChars.has(ch) && !decoyPool.includes(ch)) decoyPool.push(ch);
+  }
+
+  rng.shuffle(decoyPool);
+  const extras: CandidateTile[] = decoyPool.slice(0, safeCount).map((char, idx) => ({
+    tileId: `d${idx}`,
+    char,
+    isDecoy: true,
+  }));
+
+  const combined = [...puzzle.candidates, ...extras];
+  rng.shuffle(combined);
+  return combined;
+}
+
+/**
+ * Generates a personalized "温故组卷" review crossword prioritizing mistake/favorite words,
+ * smoothly bridged with mastered or catalog entries so it is 100% connected & solvable.
+ */
+export function generateReviewPuzzle(
+  priorityEntries: readonly WordEntry[],
+  fallbackEntries: readonly WordEntry[],
+  sessionSeed: number
+): GeneratedPuzzle {
+  const seen = new Set<string>();
+  const combined: WordEntry[] = [];
+  const prioritySet = new Set<string>();
+
+  for (const e of priorityEntries) {
+    if (!seen.has(e.text)) {
+      seen.add(e.text);
+      combined.push(e);
+      prioritySet.add(e.text);
+    }
+  }
+
+  // Add bridge entries that share characters with priority entries for effortless intersection
+  const targetChars = new Set<string>();
+  for (const e of combined) {
+    for (const ch of e.text) targetChars.add(ch);
+  }
+
+  const bridges: Array<{ entry: WordEntry; overlap: number }> = [];
+  for (const e of fallbackEntries) {
+    if (seen.has(e.text)) continue;
+    let overlap = 0;
+    for (const ch of new Set(e.text.split(''))) {
+      if (targetChars.has(ch)) overlap++;
+    }
+    if (overlap > 0 || combined.length < 30) {
+      bridges.push({ entry: e, overlap });
+    }
+  }
+  bridges.sort((a, b) => b.overlap - a.overlap);
+
+  for (const b of bridges) {
+    if (combined.length >= 110) break;
+    seen.add(b.entry.text);
+    combined.push(b.entry);
+  }
+
+  const reviewPack: WordPack = {
+    id: 'review',
+    name: '温故复习卷',
+    shortName: '温故',
+    description: '汇聚生疏错词与心头好佳句，以填温故，熟能生巧。',
+    unitLabel: '词句',
+    entries: combined,
+    minWords: 3,
+    maxWords: 6,
+    isComposite: true,
+  };
+
+  const index = getPackIndex(reviewPack);
+  const targetWords = Math.min(6, Math.max(4, Math.min(prioritySet.size + 2, 5)));
+  const maxDim = 12;
+  const blankRatio = 0.48;
+
+  for (let salt = 0; salt < 24; salt++) {
+    const seed = hashString(`word-cross:review:v1:${sessionSeed}:s${salt}`);
+    const rng = new SeededRandom(seed);
+    let best: { words: TempWord[]; totalIntersections: number; rows: number; cols: number; score: number } | null =
+      null;
+
+    for (let a = 0; a < 14; a++) {
+      const attempt = buildLayoutAttempt(
+        reviewPack,
+        index,
+        ((sessionSeed + a) % 500) + 1,
+        targetWords,
+        salt < 8 ? maxDim : maxDim + 2,
+        rng,
+        a
+      );
+      const priorityHits = attempt.words.filter((w) => prioritySet.has(w.entry.text)).length;
+      const totalScore =
+        priorityHits * 65 +
+        attempt.words.length * 36 +
+        attempt.totalIntersections * 14 -
+        Math.max(attempt.rows, attempt.cols) * 2;
+      if (!best || totalScore > best.score) {
+        best = { ...attempt, score: totalScore };
+      }
+    }
+
+    if (!best || best.words.length < 3) continue;
+    const puzzle = finalizePuzzle(reviewPack, 1, seed, best.words, blankRatio, rng);
+    if (validatePuzzle(puzzle).valid) {
+      return puzzle;
+    }
+  }
+
+  throw new Error('Failed to generate valid review puzzle');
 }

@@ -1,5 +1,9 @@
 import type {
   AchievementProgressState,
+  DailyFortuneState,
+  DailyQuestsState,
+  FeihuaProgressState,
+  JudgeMode,
   LevelRating,
   MasteredRecord,
   PackProgressState,
@@ -78,6 +82,12 @@ interface SlimScrollV2 {
   r?: Record<number, LevelRating>;
 }
 
+interface SlimFeihuaV2 {
+  u?: number;
+  d?: number[];
+  r?: Record<number, LevelRating>;
+}
+
 /**
  * Slim wordbook tuple:
  * - Dictionary-matched entry: [text, masteredAt] or [text, masteredAt, count] or [text, masteredAt, count, packId]
@@ -103,12 +113,19 @@ interface SlimWordCrossV2 {
   wb?: SlimWordEntryV2[];
   th?: ThemeId;
   cm?: SaveData['clueMode'];
+  jm?: JudgeMode;
+  ed?: 1;
+  ob?: 1;
   rm?: 1;
   am?: 1;
   ut?: ThemeId[];
   si?: string[];
   es?: string[];
   sc?: Record<string, SlimScrollV2>;
+  fh?: Record<string, SlimFeihuaV2>;
+  dq?: DailyQuestsState;
+  df?: DailyFortuneState;
+  mw?: Record<string, number>;
   ac?: Record<string, [number, 0 | 1]>;
   fv?: string[];
   st?: Partial<PlayerStats>;
@@ -284,6 +301,9 @@ function slimWordCrossData(save: SaveData, exportedAtMs: number): SlimWordCrossV
   // Extended mature progression fields (omit defaults to keep save code tiny)
   if (normalized.theme !== 'xuan') slim.th = normalized.theme;
   if (normalized.clueMode !== 'meaning') slim.cm = normalized.clueMode;
+  if (normalized.judgeMode !== 'immediate') slim.jm = normalized.judgeMode;
+  if (normalized.examDecoys) slim.ed = 1;
+  if (normalized.onboardingDone) slim.ob = 1;
   if (normalized.reducedMotion) slim.rm = 1;
   if (normalized.ambientMusic) slim.am = 1;
   if (normalized.unlockedThemes.length > 2) slim.ut = normalized.unlockedThemes;
@@ -307,6 +327,30 @@ function slimWordCrossData(save: SaveData, exportedAtMs: number): SlimWordCrossV
       scOut[sid] = item;
     }
     if (Object.keys(scOut).length > 0) slim.sc = scOut;
+  }
+
+  const fhEntries = Object.entries(normalized.feihua);
+  if (fhEntries.length > 0) {
+    const fhOut: Record<string, SlimFeihuaV2> = {};
+    for (const [ch, fv] of fhEntries) {
+      if (fv.completedTiers.length === 0 && fv.unlockedTier <= 1) continue;
+      const item: SlimFeihuaV2 = {};
+      if (fv.unlockedTier > 1) item.u = fv.unlockedTier;
+      if (fv.completedTiers.length > 0) item.d = fv.completedTiers;
+      if (Object.keys(fv.ratings).length > 0) item.r = fv.ratings;
+      fhOut[ch] = item;
+    }
+    if (Object.keys(fhOut).length > 0) slim.fh = fhOut;
+  }
+
+  if (normalized.dailyQuests.dateKey && normalized.dailyQuests.items.length > 0) {
+    slim.dq = normalized.dailyQuests;
+  }
+  if (normalized.dailyFortune.drawn && normalized.dailyFortune.dateKey) {
+    slim.df = normalized.dailyFortune;
+  }
+  if (Object.keys(normalized.mistakeWords).length > 0) {
+    slim.mw = normalized.mistakeWords;
   }
 
   const acEntries = Object.entries(normalized.achievements);
@@ -333,6 +377,9 @@ function slimWordCrossData(save: SaveData, exportedAtMs: number): SlimWordCrossV
   if (st.rushGamesPlayed > 0) stSlim.rushGamesPlayed = st.rushGamesPlayed;
   if (st.totalHintsUsed > 0) stSlim.totalHintsUsed = st.totalHintsUsed;
   if (st.dualIntersections > 0) stSlim.dualIntersections = st.dualIntersections;
+  if (st.examLevelsCleared > 0) stSlim.examLevelsCleared = st.examLevelsCleared;
+  if (st.feihuaCleared > 0) stSlim.feihuaCleared = st.feihuaCleared;
+  if (st.reviewCleared > 0) stSlim.reviewCleared = st.reviewCleared;
   if (Object.keys(stSlim).length > 0) {
     slim.st = stSlim;
   }
@@ -478,6 +525,22 @@ function expandWordCrossV2(raw: Record<string, unknown>): {
     }
   }
 
+  const feihua: Record<string, FeihuaProgressState> = {};
+  if (raw.fh && typeof raw.fh === 'object' && !Array.isArray(raw.fh)) {
+    for (const [ch, fRaw] of Object.entries(raw.fh as Record<string, unknown>)) {
+      if (!fRaw || typeof fRaw !== 'object' || Array.isArray(fRaw)) continue;
+      const fo = fRaw as Record<string, unknown>;
+      feihua[ch] = {
+        unlockedTier: typeof fo.u === 'number' ? fo.u : 1,
+        completedTiers: Array.isArray(fo.d) ? (fo.d as number[]) : [],
+        ratings:
+          fo.r && typeof fo.r === 'object' && !Array.isArray(fo.r)
+            ? (fo.r as Record<number, LevelRating>)
+            : {},
+      };
+    }
+  }
+
   const achievements: Record<string, AchievementProgressState> = {};
   if (raw.ac && typeof raw.ac === 'object' && !Array.isArray(raw.ac)) {
     for (const [aid, aRaw] of Object.entries(raw.ac as Record<string, unknown>)) {
@@ -511,12 +574,28 @@ function expandWordCrossV2(raw: Record<string, unknown>): {
     wordbook,
     theme: typeof raw.th === 'string' ? (raw.th as ThemeId) : 'xuan',
     clueMode: raw.cm === 'hidden' ? 'hidden' : 'meaning',
+    judgeMode: raw.jm === 'exam' ? 'exam' : 'immediate',
+    examDecoys: Boolean(raw.ed),
+    onboardingDone: Boolean(raw.ob),
     reducedMotion: Boolean(raw.rm),
     ambientMusic: Boolean(raw.am),
     unlockedThemes: Array.isArray(raw.ut) ? (raw.ut as ThemeId[]) : undefined,
     studyItems: Array.isArray(raw.si) ? (raw.si as string[]) : undefined,
     equippedStudyItems: Array.isArray(raw.es) ? (raw.es as string[]) : undefined,
     scrolls,
+    feihua,
+    dailyQuests:
+      raw.dq && typeof raw.dq === 'object' && !Array.isArray(raw.dq)
+        ? (raw.dq as DailyQuestsState)
+        : undefined,
+    dailyFortune:
+      raw.df && typeof raw.df === 'object' && !Array.isArray(raw.df)
+        ? (raw.df as DailyFortuneState)
+        : undefined,
+    mistakeWords:
+      raw.mw && typeof raw.mw === 'object' && !Array.isArray(raw.mw)
+        ? (raw.mw as Record<string, number>)
+        : {},
     achievements,
     favorites: Array.isArray(raw.fv) ? (raw.fv as string[]) : [],
     stats:

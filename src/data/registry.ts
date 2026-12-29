@@ -5,6 +5,7 @@ import { PROVERBS_PACK } from './packs/proverbs.ts';
 import { FOLKLORE_PACK } from './packs/folklore.ts';
 import { HISTORY_PACK } from './packs/history.ts';
 import { CULTURE_PACK } from './packs/culture.ts';
+import { COUPLETS_PACK } from './packs/couplets.ts';
 import { MIXED_PACK } from './packs/mixed.ts';
 
 /**
@@ -19,6 +20,7 @@ export const BASE_WORD_PACKS: readonly WordPack[] = [
   FOLKLORE_PACK,
   HISTORY_PACK,
   CULTURE_PACK,
+  COUPLETS_PACK,
 ];
 
 export const WORD_PACKS: readonly WordPack[] = [...BASE_WORD_PACKS, MIXED_PACK];

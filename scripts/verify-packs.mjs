@@ -1,8 +1,21 @@
 import { getBaseWordPacks, getWordPack, getWordPacks } from '../src/data/registry.ts';
 import { buildScrollPack, THEMED_SCROLLS } from '../src/data/scrolls.ts';
-import { generateDailyPuzzle, generatePuzzle, generateRushPuzzle } from '../src/sim/generator.ts';
+import { buildFeihuaPack, FEIHUA_CHARS } from '../src/data/feihua.ts';
+import {
+  buildCandidatesWithDecoys,
+  generateDailyPuzzle,
+  generatePuzzle,
+  generateReviewPuzzle,
+  generateRushPuzzle,
+} from '../src/sim/generator.ts';
 import { validatePuzzle } from '../src/sim/validator.ts';
-import { createDefaultSave, recordMasteredWord, recordScrollChapterComplete } from '../src/storage/save.ts';
+import {
+  createDefaultSave,
+  recordFeihuaTierComplete,
+  recordMasteredWord,
+  recordScrollChapterComplete,
+  recordWordMistake,
+} from '../src/storage/save.ts';
 import { exportSaveCode, exportSaveCodeV1, parseSaveImport } from '../src/storage/saveTransfer.ts';
 
 const CJK_ONLY_RE = /^[\u4e00-\u9fff]+$/;
@@ -291,7 +304,12 @@ for (const pack of packs) {
       invalidLength++;
       fail(`[${pack.id}] 非四字成语: "${entry.text}" (len=${entry.text.length})`);
     }
-    if (pack.id === 'poetry' || pack.id === 'history' || pack.id === 'culture') {
+    if (
+      pack.id === 'poetry' ||
+      pack.id === 'history' ||
+      pack.id === 'culture' ||
+      pack.id === 'couplets'
+    ) {
       if (entry.text.length < 4 || entry.text.length > 7) {
         invalidLength++;
         fail(`[${pack.id}] 非 4~7 字词条: "${entry.text}" (len=${entry.text.length})`);
@@ -503,13 +521,64 @@ for (let r = 1; r <= 20; r++) {
 }
 console.log(`  ${rushPassed === 20 ? '[PASS]' : '[FAIL]'} 飞花雅试: ${rushPassed}/20 轮通过`);
 
-// 6. Verify WORDC1 / WORDC2 save transfer roundtrip with extended fields
-console.log('\n6) 跨设备存档码 (WORDC1 / WORDC2) 往返兼容校验：');
+// 6. Verify all 20 Feihua Ling characters × 5 tiers = 100 puzzles (100% words contain lingChar)
+console.log(`\n6) 飞花雅令全量校验 (${FEIHUA_CHARS.length} 令字 × 5 阶 = ${FEIHUA_CHARS.length * 5} 关)：`);
+let feihuaPassed = 0;
+let feihuaTotal = 0;
+for (const def of FEIHUA_CHARS) {
+  const fhPack = buildFeihuaPack(def.char, mixedPack.entries);
+  for (let tier = 1; tier <= def.tiers; tier++) {
+    feihuaTotal++;
+    try {
+      const fp = generatePuzzle(fhPack, tier);
+      const res = validatePuzzle(fp);
+      const missingChar = fp.words.filter((w) => !w.entry.text.includes(def.char));
+      if (!res.valid || missingChar.length > 0) {
+        fail(
+          `[feihua:${def.char}] 第${tier}阶校验失败: ${
+            !res.valid ? res.errors.join('; ') : `出现不含令字词条 ${missingChar.map((w) => w.entry.text).join(',')}`
+          }`
+        );
+      } else {
+        feihuaPassed++;
+      }
+    } catch (err) {
+      fail(
+        `[feihua:${def.char}] 第${tier}阶抛出异常: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+}
+console.log(`  ${feihuaPassed === feihuaTotal ? '[PASS]' : '[FAIL]'} 飞花雅令: ${feihuaPassed}/${feihuaTotal} 关通过`);
+
+// 7. Verify Review deck & Exam decoy tiles
+console.log('\n7) 温故组卷与殿试干扰活字校验：');
+{
+  const prioritySample = mixedPack.entries.slice(0, 6);
+  const rv = generateReviewPuzzle(prioritySample, mixedPack.entries, 20261229);
+  const rvCheck = validatePuzzle(rv);
+  const withDecoys = buildCandidatesWithDecoys(rv, mixedPack.entries, 2);
+  const decoyCount = withDecoys.filter((t) => t.isDecoy).length;
+  if (!rvCheck.valid) fail(`温故组卷校验失败: ${rvCheck.errors.join('; ')}`);
+  else if (decoyCount !== 2 || withDecoys.length !== rv.candidates.length + 2) {
+    fail(`殿试干扰活字数量异常: got=${decoyCount}`);
+  } else {
+    console.log(
+      `  [PASS] 温故组卷 (${rv.words.length} 词) 与殿试干扰活字 (+${decoyCount} 干扰字): 校验通过`
+    );
+  }
+}
+
+// 8. Verify WORDC1 / WORDC2 save transfer roundtrip with extended fields
+console.log('\n8) 跨设备存档码 (WORDC1 / WORDC2) 往返兼容校验：');
 {
   const sampleSave = createDefaultSave();
-  sampleSave.activePackId = 'culture';
+  sampleSave.activePackId = 'couplets';
   sampleSave.theme = 'celadon';
   sampleSave.clueMode = 'hidden';
+  sampleSave.judgeMode = 'exam';
+  sampleSave.examDecoys = true;
+  sampleSave.onboardingDone = true;
   sampleSave.ambientMusic = true;
   sampleSave.reducedMotion = true;
   sampleSave.unlockedThemes = ['xuan', 'night', 'celadon'];
@@ -517,16 +586,21 @@ console.log('\n6) 跨设备存档码 (WORDC1 / WORDC2) 往返兼容校验：');
   sampleSave.equippedStudyItems = ['duan_inkstone', 'huzhou_brush'];
   sampleSave.coins = 85;
   sampleSave.hints = 9;
-  sampleSave.packs.culture.completedLevels = [1, 2, 3];
-  sampleSave.packs.culture.unlockedLevel = 4;
-  sampleSave.packs.culture.currentLevel = 4;
-  sampleSave.packs.culture.ratings = { 1: 'miao', 2: 'jing', 3: 'ya' };
+  sampleSave.packs.couplets.completedLevels = [1, 2, 3];
+  sampleSave.packs.couplets.unlockedLevel = 4;
+  sampleSave.packs.couplets.currentLevel = 4;
+  sampleSave.packs.couplets.ratings = { 1: 'miao', 2: 'jing', 3: 'ya' };
   sampleSave.achievements['first_clear'] = { unlockedAt: 1700000000000, claimed: true };
   sampleSave.favorites = [mixedPack.entries[0].text];
   sampleSave.stats.maxCombo = 9;
   sampleSave.stats.rushBestScore = 1860;
+  sampleSave.stats.examLevelsCleared = 3;
+  sampleSave.stats.feihuaCleared = 5;
+  sampleSave.stats.reviewCleared = 2;
   recordMasteredWord(sampleSave, mixedPack.entries[0], mixedPack.entries[0].sourcePackId ?? 'idioms');
   recordScrollChapterComplete(sampleSave, THEMED_SCROLLS[0].id, 1, 5, 'miao');
+  recordFeihuaTierComplete(sampleSave, '月', 1, 5, 'miao');
+  recordWordMistake(sampleSave, mixedPack.entries[0].text);
 
   const v2 = await exportSaveCode(sampleSave);
   const parsedV2 = await parseSaveImport(v2.code);
@@ -538,15 +612,20 @@ console.log('\n6) 跨设备存档码 (WORDC1 / WORDC2) 往返兼容校验：');
   } else {
     const d = parsedV2.parsed.data;
     const okV2 =
-      d.activePackId === 'culture' &&
+      d.activePackId === 'couplets' &&
       d.theme === 'celadon' &&
       d.clueMode === 'hidden' &&
+      d.judgeMode === 'exam' &&
+      d.examDecoys === true &&
       d.ambientMusic === true &&
       d.reducedMotion === true &&
       d.studyItems.includes('huzhou_brush') &&
       d.scrolls[THEMED_SCROLLS[0].id]?.ratings[1] === 'miao' &&
+      d.feihua['月']?.ratings[1] === 'miao' &&
+      d.mistakeWords[mixedPack.entries[0].text] === 1 &&
       d.achievements['first_clear']?.claimed === true &&
       d.stats.rushBestScore === 1860 &&
+      d.stats.examLevelsCleared === 3 &&
       d.favorites.includes(mixedPack.entries[0].text);
     if (!okV2) fail('WORDC2 往返后扩展字段丢失或不一致');
     else console.log(`  [PASS] WORDC2 压缩往返 (${v2.code.length} 字符): 全部基础与扩展字段无损一致`);
@@ -567,5 +646,5 @@ if (hasFailure) {
 }
 
 console.log(
-  `\n全部 ${packs.length} 词库 (${mixedPack.entries.length} 条)、${TEST_LEVELS * packs.length} 常规关、${scrollTotal} 雅卷关、每日一卷、飞花雅试与存档校验 100% 通过！`
+  `\n全部 ${packs.length} 词库 (${mixedPack.entries.length} 条)、${TEST_LEVELS * packs.length} 常规关、${scrollTotal} 雅卷关、${feihuaTotal} 飞花令关、每日一卷、飞花雅试、温故组卷与存档校验 100% 通过！`
 );

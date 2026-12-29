@@ -4,31 +4,51 @@ import type {
   FontSizeMode,
   GameMode,
   GeneratedPuzzle,
+  JudgeMode,
   LevelRating,
+  MasteredRecord,
   PlacedWord,
   SaveData,
   ThemeId,
+  WordEntry,
 } from '../types.ts';
-import { getPackMeta, getWordPack, getWordPacks } from '../data/registry.ts';
+import { findEntryInPacks, getPackMeta, getWordPack, getWordPacks } from '../data/registry.ts';
 import { buildScrollPack, getThemedScroll, type ThemedScrollDef } from '../data/scrolls.ts';
+import { buildFeihuaPack, getFeihuaCharDef, type FeihuaCharDef } from '../data/feihua.ts';
+import {
+  ensureDailyQuestsState,
+  getClaimableDailyQuestsCount,
+  hasDrawnTodayFortune,
+  recordDailyQuestEvent,
+  type FortuneSlipResult,
+} from '../data/dailyQuests.ts';
 import { getStudyItem } from '../data/studyItems.ts';
 import { getThemeDef, isThemeFreeUnlocked, THEMES } from '../data/themes.ts';
 import {
   getNewlyUnlockableAchievements,
   getUnclaimedAchievementCount,
 } from '../data/achievements.ts';
-import { generateDailyPuzzle, generatePuzzle, generateRushPuzzle } from '../sim/generator.ts';
+import {
+  buildCandidatesWithDecoys,
+  generateDailyPuzzle,
+  generatePuzzle,
+  generateReviewPuzzle,
+  generateRushPuzzle,
+} from '../sim/generator.ts';
 import {
   buildMaskedMeaning,
   COINS_PER_DAILY,
+  COINS_PER_FEIHUA_TIER,
   COINS_PER_HINT,
   COINS_PER_LEVEL,
   COINS_PER_MILESTONE_BONUS,
+  COINS_PER_REVIEW,
   COINS_PER_SCROLL_CHAPTER,
   computeDailyStreak,
   computeLevelRating,
   convertCoinsToHints,
   DAILY_BONUS_HINTS,
+  EXAM_COIN_MULTIPLIER,
   formatShortDate,
   getComboTitle,
   getRankInfo,
@@ -49,11 +69,14 @@ import {
 } from '../sim/progression.ts';
 import { cellKey } from '../sim/validator.ts';
 import {
+  clearWordMistake,
   getPackProgress,
   loadSaveData,
   persistSaveData,
+  recordFeihuaTierComplete,
   recordMasteredWord,
   recordScrollChapterComplete,
+  recordWordMistake,
   toggleFavoriteWord,
   unlockStudyItemInSave,
 } from '../storage/save.ts';
@@ -66,6 +89,7 @@ import { RankModal } from './rankModal.ts';
 import { LevelPickerModal } from './levelPickerModal.ts';
 import { ScrollsModal, type ScrollsTab } from './scrollsModal.ts';
 import { StudyModal, type StudyTab } from './studyModal.ts';
+import { ShareCardModal, type ShareCardPayload } from './shareCardModal.ts';
 import {
   FULLSCREEN_ENTER_SVG,
   FULLSCREEN_EXIT_SVG,
@@ -75,7 +99,7 @@ import {
   toggleFullscreen,
 } from './fullscreen.ts';
 
-export const APP_VERSION = 'v0.1.3';
+export const APP_VERSION = 'v0.1.4';
 const DRAG_THRESHOLD_PX = 8;
 const CN_CHAPTER_NUMS = ['', '壹', '贰', '叁', '肆', '伍'];
 
@@ -109,9 +133,13 @@ interface CompletionSummary {
   scroll: ThemedScrollDef | null;
   scrollChapter: number;
   scrollJustFinished: boolean;
+  feihua: FeihuaCharDef | null;
+  feihuaTier: number;
+  feihuaMastered: boolean;
   rewardStudyItemName: string | null;
   firstClear: boolean;
   isMilestone: boolean;
+  isExam: boolean;
   rating: LevelRating;
   mistakes: number;
   hintsUsed: number;
@@ -124,6 +152,7 @@ interface CompletionSummary {
   rankBonusHints: number;
   streak: number;
   newAchievementsCount: number;
+  newQuestsReadyCount: number;
 }
 
 interface RushSession {
@@ -145,11 +174,18 @@ export class WordCrossApp {
   private dailyDateKey = getTodayDateKey();
   private activeScrollId: string | null = null;
   private activeScrollChapter = 1;
+  private activeFeihuaChar: string | null = null;
+  private activeFeihuaTier = 1;
+  private reviewPriorityTexts: string[] = [];
+  private reviewSessionCounter = 0;
   private rush: RushSession | null = null;
   private rushTickTimer: number | null = null;
 
   /** cellKey -> tileId currently placed by the player */
   private placements: Record<string, string> = {};
+  /** Exam mode ("殿试盲考"): cells explicitly revealed as wrong/correct after 朱批阅卷 */
+  private examJudgedWrongKeys = new Set<string>();
+  private examJudgedCorrectKeys = new Set<string>();
   /** Currently selected blank cell key */
   private selectedKey: string | null = null;
   /** Preferred direction when selecting intersection cells */
@@ -160,6 +196,7 @@ export class WordCrossApp {
   private justPlacedKey: string | null = null;
   private justHintedKey: string | null = null;
   private justWrongKeys = new Set<string>();
+  private justShuffledTray = false;
   /** key -> shimmer delay ms for directional gold-ink flow */
   private justCompletedCellDelays = new Map<string, number>();
 
@@ -171,6 +208,7 @@ export class WordCrossApp {
   private peekClueWordId: string | null = null;
   private lastComboBanner: { title: string; combo: number } | null = null;
   private comboBannerTimer: number | null = null;
+  private onboardingStep: 0 | 1 | 2 | 3 = 0;
 
   private inkLayer: InkEffectsLayer;
   private wordbookModal!: WordbookModal;
@@ -179,6 +217,7 @@ export class WordCrossApp {
   private levelPickerModal!: LevelPickerModal;
   private scrollsModal!: ScrollsModal;
   private studyModal!: StudyModal;
+  private shareCardModal!: ShareCardModal;
 
   private winModalBackdrop!: HTMLDivElement;
   private resetModalBackdrop!: HTMLDivElement;
@@ -200,13 +239,17 @@ export class WordCrossApp {
   constructor(root: HTMLElement) {
     this.root = root;
     this.save = loadSaveData();
+    ensureDailyQuestsState(this.save);
     this.inkLayer = new InkEffectsLayer();
 
     sound.setMuted(this.save.muted);
     sound.setAmbient(this.save.ambientMusic);
     this.inkLayer.setReducedMotion(this.save.reducedMotion);
+    document.documentElement.toggleAttribute('data-reduced-motion', this.save.reducedMotion);
     this.applyFontScale(this.save.fontSize);
     this.applyTheme(this.save.theme);
+
+    this.onboardingStep = this.save.onboardingDone ? 3 : 0;
 
     this.buildShell();
     this.loadCurrentLevel();
@@ -223,6 +266,10 @@ export class WordCrossApp {
     for (const fn of this.cleanupFns) fn();
     this.cleanupFns = [];
     this.inkLayer.destroy();
+  }
+
+  private isExamActive(): boolean {
+    return this.save.judgeMode === 'exam' && this.mode !== 'rush';
   }
 
   private buildShell(): void {
@@ -271,24 +318,24 @@ export class WordCrossApp {
             </div>
 
             <div class="mode-nav" data-role="mode-nav" hidden>
-              <span class="mode-pill tnum" data-role="mode-pill">每日一卷</span>
+              <span class="mode-pill tnum" data-role="mode-pill">游历</span>
               <button type="button" class="mode-back-btn" data-action="exit-special-mode" data-tip="返回常规词库关卡">归案</button>
             </div>
 
             <div class="header-tools-group">
-              <button type="button" class="header-action-btn is-scrolls-btn" data-action="open-scrolls" data-role="scrolls-btn" aria-label="雅集游历" data-tip="雅集游历：十八卷主题雅卷、每日月历签录与飞花雅试">
+              <button type="button" class="header-action-btn is-scrolls-btn" data-action="open-scrolls" data-role="scrolls-btn" aria-label="雅集游历" data-tip="雅集游历：十八卷雅卷、二十令字飞花雅令、每日一签/日课与飞花雅试">
                 <span class="btn-svg-icon">${ICONS.scroll}</span>
                 <span class="btn-label-full">游历</span>
                 <span class="header-dot" data-role="daily-dot" hidden></span>
               </button>
 
-              <button type="button" class="header-action-btn wordbook-btn" data-action="open-wordbook" aria-label="墨香词簿" data-tip="墨香词簿：鉴赏已收录词句与心头好">
+              <button type="button" class="header-action-btn wordbook-btn" data-action="open-wordbook" aria-label="墨香词簿" data-tip="墨香词簿：鉴赏已收录词句、生疏错词温故组卷与制笺分享">
                 <span class="btn-svg-icon">${ICONS.book}</span>
                 <span class="btn-label-full">词簿</span>
                 <span class="wordbook-count tnum" data-role="wordbook-count">0</span>
               </button>
 
-              <button type="button" class="header-action-btn is-study-btn" data-action="open-study" data-role="study-btn" aria-label="兰亭书斋" data-tip="兰亭书斋：四时雅境、文房陈设、墨林印谱与字号设置">
+              <button type="button" class="header-action-btn is-study-btn" data-action="open-study" data-role="study-btn" aria-label="兰亭书斋" data-tip="兰亭书斋：互动实景案头、四时雅境、殿试盲考与四十枚墨林印谱">
                 <span class="btn-svg-icon">${ICONS.study}</span>
                 <span class="btn-label-full">书斋</span>
                 <span class="header-badge-dot tnum" data-role="study-badge" hidden>0</span>
@@ -352,9 +399,11 @@ export class WordCrossApp {
                 <span class="scroll-pack-seal" data-role="board-pack-seal">成</span>
                 <span class="scroll-stage-title" data-role="board-stage-title">经典成语 · 第 1 关</span>
                 <span class="scroll-milestone-tag" data-role="board-milestone-tag" hidden>鸿篇大卷</span>
+                <span class="scroll-exam-tag" data-role="board-exam-tag" hidden>殿试</span>
               </div>
               <div class="scroll-meta-block">
                 <span class="combo-ribbon" data-role="combo-ribbon" hidden></span>
+                <button type="button" class="exam-judge-btn" data-action="exam-judge" data-role="exam-judge-btn" hidden data-tip="对盘面已填活字统一朱批阅卷，检查正误">朱批阅卷</button>
                 <div class="rush-hud" data-role="rush-hud" hidden>
                   <span class="rush-timer tnum" data-role="rush-timer">${ICONS.clock} 01:30</span>
                   <span class="rush-score tnum" data-role="rush-score">${ICONS.flame} 0</span>
@@ -365,21 +414,27 @@ export class WordCrossApp {
             </div>
 
             <div class="crossword-grid" data-role="board-grid"></div>
+
+            <div class="onboarding-strip" data-role="onboarding-strip" hidden>
+              <span class="onboarding-dot" aria-hidden="true"></span>
+              <span class="onboarding-text" data-role="onboarding-text"></span>
+              <button type="button" class="onboarding-dismiss" data-action="dismiss-onboarding" aria-label="收起新手引路">知道了</button>
+            </div>
           </div>
         </section>
 
         <aside class="panel-column" aria-label="词条谜面、活字盘与助学工具">
           <div class="desk-ledger-bar" data-role="desk-ledger-bar">
-            <button type="button" class="desk-artifacts-brief" data-action="open-study-artifacts" data-role="desk-artifacts-brief" data-tip="兰亭书斋案头雅器：点击调整陈设">
+            <button type="button" class="desk-artifacts-brief" data-action="open-study-artifacts" data-role="desk-artifacts-brief" data-tip="兰亭书斋案头雅器：点击入斋赏玩与陈设">
               <span class="desk-brief-icon">${ICONS.study}</span>
-              <span data-role="desk-artifacts-text">端溪古砚</span>
+              <span data-role="desk-artifacts-text">端溪石砚</span>
             </button>
             <div class="desk-economy-brief">
               <button type="button" class="desk-metric-chip" data-action="open-study-studio" data-role="desk-coins-chip" data-tip="墨韵币：满 30 自动兑换 1 枚提示锦囊，亦可在兰亭书斋雅兑雅境与文房雅器">
                 <span class="metric-dot is-gold" aria-hidden="true"></span>
                 <span class="tnum" data-role="desk-coins-text">0 币</span>
               </button>
-              <button type="button" class="desk-metric-chip" data-action="open-rank" data-role="desk-hints-chip" data-tip="提示锦囊余额（含通关与每日签录获赠）">
+              <button type="button" class="desk-metric-chip" data-action="open-rank" data-role="desk-hints-chip" data-tip="提示锦囊余额（含通关、日课与竹筒签获赠）">
                 <span class="metric-dot is-seal" aria-hidden="true"></span>
                 <span class="tnum" data-role="desk-hints-text">5 锦囊</span>
               </button>
@@ -389,6 +444,13 @@ export class WordCrossApp {
           <section class="panel-card clue-card" data-role="clue-card" aria-live="polite"></section>
 
           <section class="panel-card candidate-card">
+            <div class="candidate-tray-head">
+              <span class="candidate-tray-label" data-role="candidate-tray-label">雕版活字盘</span>
+              <button type="button" class="candidate-shuffle-btn" data-action="shuffle-candidates" data-tip="轻洗字盘重理字序，换个视角找灵感" aria-label="重理字盘">
+                <span class="shuffle-svg-icon">${ICONS.reset}</span>
+                <span>理字</span>
+              </button>
+            </div>
             <div class="candidate-grid" data-role="candidate-grid"></div>
           </section>
 
@@ -430,10 +492,19 @@ export class WordCrossApp {
       </main>
     `;
 
+    // Share Card Modal
+    this.shareCardModal = new ShareCardModal(this.root, () => this.save, (msg) =>
+      this.showToast(msg)
+    );
+
     // Modals & Floating Toast
-    this.wordbookModal = new WordbookModal(this.root, () => this.save, () => {
-      this.syncAchievementsSilently();
-      this.renderHeader();
+    this.wordbookModal = new WordbookModal(this.root, () => this.save, {
+      onSaveChanged: () => {
+        this.syncAchievementsSilently();
+        this.renderHeader();
+      },
+      onStartReview: (priorityTexts) => this.startReviewRun(priorityTexts),
+      onShareWord: (rec) => this.openWordShareCard(rec),
     });
 
     this.rankModal = new RankModal(this.root, () => this.save);
@@ -455,8 +526,22 @@ export class WordCrossApp {
 
     this.scrollsModal = new ScrollsModal(this.root, () => this.save, {
       onStartScrollChapter: (scrollId, chapter) => this.enterScrollChapter(scrollId, chapter),
+      onStartFeihuaTier: (lingChar, tier) => this.enterFeihuaTier(lingChar, tier),
       onStartDailyDate: (dateKey) => this.enterDailyDate(dateKey),
       onStartRush: () => this.startRushRun(),
+      onShareFortune: (result) => this.openFortuneShareCard(result),
+      onSaveChanged: () => {
+        this.syncAchievementsSilently();
+        this.renderHeader();
+        this.renderDeskLedger();
+        this.renderToolsState();
+      },
+      onToast: (msg) => this.showToast(msg),
+      onPlaySealSound: () => sound.playSealStamp(),
+      onPlayAchievementSound: () => {
+        sound.playAchievement();
+        this.inkLayer.burstCelebration('achievement');
+      },
     });
 
     this.studyModal = new StudyModal(this.root, () => this.save, {
@@ -466,6 +551,8 @@ export class WordCrossApp {
       },
       onFontScaleChange: (mode) => this.setFontScale(mode),
       onClueModeChange: (mode) => this.setClueMode(mode),
+      onJudgeModeChange: (mode) => this.setJudgeMode(mode),
+      onToggleExamDecoys: (enabled) => this.setExamDecoys(enabled),
       onToggleAmbient: (enabled) => {
         this.save.ambientMusic = enabled;
         sound.setAmbient(enabled);
@@ -478,6 +565,12 @@ export class WordCrossApp {
         document.documentElement.toggleAttribute('data-reduced-motion', enabled);
         persistSaveData(this.save);
         this.showToast(enabled ? '已开启护眼减弱动效' : '已恢复水墨动效');
+      },
+      onSceneInteract: (info) => {
+        if (info.soundKind === 'guqin') sound.playWordComplete(4);
+        else if (info.soundKind === 'seal') sound.playSealStamp();
+        else if (info.soundKind === 'chime') sound.playDualComplete();
+        else sound.playPlace(2, 2);
       },
       onSaveChanged: () => {
         this.renderHeader();
@@ -518,7 +611,8 @@ export class WordCrossApp {
         </div>
         <div class="modal-body" data-role="win-body"></div>
         <div class="modal-footer">
-          <button type="button" class="secondary-cta-btn" data-action="win-wordbook">展阅墨香词簿</button>
+          <button type="button" class="secondary-cta-btn" data-action="win-share">${ICONS.scroll} 制笺留念</button>
+          <button type="button" class="secondary-cta-btn" data-action="win-wordbook">墨香词簿</button>
           <button type="button" class="primary-cta-btn" data-action="win-next">续展下卷</button>
         </div>
       </div>
@@ -576,7 +670,7 @@ export class WordCrossApp {
     `;
     this.root.appendChild(this.rushResultBackdrop);
 
-    // Bottom Floating Toast (never blocks the top navigation bar!)
+    // Bottom Floating Toast
     this.toastEl = document.createElement('div');
     this.toastEl.className = 'toast';
     this.toastEl.setAttribute('role', 'status');
@@ -606,6 +700,7 @@ export class WordCrossApp {
 
   private isAnyModalOpen(): boolean {
     return (
+      this.shareCardModal.isOpen() ||
       this.saveModal.isOpen() ||
       this.rankModal.isOpen() ||
       this.wordbookModal.isOpen() ||
@@ -619,6 +714,7 @@ export class WordCrossApp {
   }
 
   private closeAllModals(): void {
+    if (this.shareCardModal.isOpen()) this.shareCardModal.close();
     if (this.saveModal.isOpen()) this.saveModal.close();
     if (this.rankModal.isOpen()) this.rankModal.close();
     if (this.wordbookModal.isOpen()) this.wordbookModal.close();
@@ -631,7 +727,6 @@ export class WordCrossApp {
   }
 
   private bindGlobalEvents(): void {
-    // Unified Pointer Down for Click + Drag-and-Drop
     this.root.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       if (this.dragState) return;
@@ -676,7 +771,6 @@ export class WordCrossApp {
       window.removeEventListener('pointercancel', onPointerCancel);
     });
 
-    // Standard click handling
     this.root.addEventListener('click', (e) => {
       const target = e.target as HTMLElement;
 
@@ -696,10 +790,32 @@ export class WordCrossApp {
       if (favBtn && favBtn.dataset.favWord) {
         const text = favBtn.dataset.favWord;
         const added = toggleFavoriteWord(this.save, text);
+        if (added) {
+          recordDailyQuestEvent(this.save, 'favorite_word', 1);
+        }
         persistSaveData(this.save);
         sound.playSelect();
         this.renderClueCard();
+        this.renderHeader();
         this.showToast(added ? `已将「${text}」纳入心头好` : `已从心头好移除「${text}」`);
+        return;
+      }
+
+      const shareWordBtn = target.closest<HTMLButtonElement>('[data-share-word]');
+      if (shareWordBtn && shareWordBtn.dataset.shareWord) {
+        const text = shareWordBtn.dataset.shareWord;
+        const foundWord = this.puzzle.words.find((w) => w.entry.text === text);
+        if (foundWord) {
+          this.openWordShareCard({
+            text: foundWord.entry.text,
+            meaning: foundWord.entry.meaning,
+            origin: foundWord.entry.origin,
+            tag: foundWord.entry.tag,
+            packId: foundWord.packId,
+            masteredAt: Date.now(),
+            count: this.save.wordbook[text]?.count ?? 1,
+          });
+        }
         return;
       }
 
@@ -732,6 +848,10 @@ export class WordCrossApp {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (this.shareCardModal.isOpen()) {
+          this.shareCardModal.close();
+          return;
+        }
         if (this.isAnyModalOpen()) {
           this.closeAllModals();
         }
@@ -744,6 +864,8 @@ export class WordCrossApp {
         const placed = this.placements[this.selectedKey];
         if (placed && !this.isCellLocked(this.selectedKey)) {
           delete this.placements[this.selectedKey];
+          this.examJudgedWrongKeys.delete(this.selectedKey);
+          this.examJudgedCorrectKeys.delete(this.selectedKey);
           this.placementHistory = this.placementHistory.filter((k) => k !== this.selectedKey);
           sound.playClear();
           this.saveCurrentPlacements();
@@ -825,7 +947,6 @@ export class WordCrossApp {
     const dr = key === 'ArrowUp' ? -1 : key === 'ArrowDown' ? 1 : 0;
     const dc = key === 'ArrowLeft' ? -1 : key === 'ArrowRight' ? 1 : 0;
 
-    // Scan step-by-step in arrow direction for nearest editable cell
     for (let step = 1; step <= Math.max(this.puzzle.rows, this.puzzle.cols); step++) {
       const nr = cur.row + dr * step;
       const nc = cur.col + dc * step;
@@ -990,6 +1111,8 @@ export class WordCrossApp {
       this.handleTileDropOnCell(state, dropKey);
     } else if (state.source === 'board' && state.fromKey) {
       delete this.placements[state.fromKey];
+      this.examJudgedWrongKeys.delete(state.fromKey);
+      this.examJudgedCorrectKeys.delete(state.fromKey);
       this.placementHistory = this.placementHistory.filter((k) => k !== state.fromKey);
       this.selectedKey = state.fromKey;
       sound.playClear();
@@ -1005,6 +1128,8 @@ export class WordCrossApp {
       if (dropKey === state.fromKey) return;
       const existingAtDrop = this.placements[dropKey];
       delete this.placements[state.fromKey];
+      this.examJudgedWrongKeys.delete(state.fromKey);
+      this.examJudgedCorrectKeys.delete(state.fromKey);
       if (existingAtDrop) {
         this.placements[state.fromKey] = existingAtDrop;
       }
@@ -1012,6 +1137,9 @@ export class WordCrossApp {
     } else {
       this.placements[dropKey] = state.tileId;
     }
+
+    this.examJudgedWrongKeys.delete(dropKey);
+    this.examJudgedCorrectKeys.delete(dropKey);
 
     this.selectedKey = dropKey;
     const cell = this.puzzle.cells[dropKey];
@@ -1039,9 +1167,12 @@ export class WordCrossApp {
           this.levelPickerModal.open(pack.id, pack.name, this.puzzle.level);
         }
         break;
-      case 'open-scrolls':
-        this.openScrollsHall('scrolls');
+      case 'open-scrolls': {
+        const hasDailyNeed =
+          !hasDrawnTodayFortune(this.save) || getClaimableDailyQuestsCount(this.save) > 0;
+        this.openScrollsHall(hasDailyNeed ? 'daily' : 'scrolls');
         break;
+      }
       case 'open-daily':
         this.openScrollsHall('daily');
         break;
@@ -1080,6 +1211,15 @@ export class WordCrossApp {
         }
         break;
       }
+      case 'shuffle-candidates':
+        this.shuffleCandidatesTray();
+        break;
+      case 'exam-judge':
+        this.runExamJudge();
+        break;
+      case 'dismiss-onboarding':
+        this.completeOnboarding();
+        break;
       case 'toggle-mute':
         this.save.muted = !this.save.muted;
         sound.setMuted(this.save.muted);
@@ -1112,6 +1252,9 @@ export class WordCrossApp {
       case 'close-win':
         this.closeWinModal();
         break;
+      case 'win-share':
+        this.openLevelShareCard();
+        break;
       case 'win-wordbook':
         this.closeWinModal();
         this.wordbookModal.open();
@@ -1141,14 +1284,177 @@ export class WordCrossApp {
     this.studyModal.open(tab);
   }
 
+  private completeOnboarding(): void {
+    this.onboardingStep = 3;
+    if (!this.save.onboardingDone) {
+      this.save.onboardingDone = true;
+      persistSaveData(this.save);
+    }
+    this.renderOnboardingStrip();
+  }
+
+  private advanceOnboarding(nextStep: 1 | 2 | 3): void {
+    if (this.save.onboardingDone || this.onboardingStep >= nextStep) return;
+    this.onboardingStep = nextStep;
+    if (nextStep >= 3) {
+      this.save.onboardingDone = true;
+      persistSaveData(this.save);
+    }
+    this.renderOnboardingStrip();
+  }
+
+  private shuffleCandidatesTray(): void {
+    if (this.puzzle.candidates.length <= 1) return;
+    const arr = [...this.puzzle.candidates];
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    this.puzzle = { ...this.puzzle, candidates: arr };
+    this.justShuffledTray = true;
+    sound.playSelect();
+    this.renderCandidates();
+    this.justShuffledTray = false;
+  }
+
+  /** 殿试盲考模式：手动「朱批阅卷」对已填未锁格统一核验并批红 */
+  private runExamJudge(): void {
+    if (!this.isExamActive() || this.isPuzzleComplete()) return;
+    let checked = 0;
+    let wrongCount = 0;
+    this.justWrongKeys.clear();
+
+    for (const k of this.puzzle.blankKeys) {
+      if (!this.placements[k] || this.isCellLocked(k)) continue;
+      checked++;
+      const ch = this.getPlacedChar(k);
+      if (ch === this.puzzle.cells[k].solution) {
+        this.examJudgedCorrectKeys.add(k);
+        this.examJudgedWrongKeys.delete(k);
+      } else {
+        this.examJudgedWrongKeys.add(k);
+        this.examJudgedCorrectKeys.delete(k);
+        this.justWrongKeys.add(k);
+        wrongCount++;
+        // Record weak words for review deck
+        for (const wid of this.puzzle.cells[k].wordIds) {
+          const w = this.puzzle.words.find((item) => item.id === wid);
+          if (w) recordWordMistake(this.save, w.entry.text);
+        }
+      }
+    }
+
+    if (checked === 0) {
+      this.showToast('请先落字入格，再行朱批阅卷');
+      return;
+    }
+
+    if (wrongCount > 0) {
+      this.levelMistakes += wrongCount;
+      this.save.stats.totalMistakes += wrongCount;
+      this.currentCombo = 0;
+      this.lastComboBanner = null;
+      sound.playWrong();
+      persistSaveData(this.save);
+      this.renderAll();
+      this.showToast(`朱批阅卷：发现 ${wrongCount} 处误字，已朱标示警`);
+    } else {
+      sound.playSealStamp();
+      this.renderAll();
+      this.showToast(`朱批阅卷：已填 ${checked} 字尽皆无误，妙哉！`);
+    }
+  }
+
+  private openWordShareCard(rec: MasteredRecord): void {
+    const meta = getPackMeta(rec.packId);
+    this.shareCardModal.open({
+      kind: 'word',
+      headline: `${meta.label} · 墨香词簿`,
+      quoteText: rec.text,
+      meaning: rec.meaning,
+      origin: rec.origin ?? (rec.tag ? `题类 · ${rec.tag}` : undefined),
+      subtitle: rec.count > 1 ? `墨香词簿雅藏 · 已温故 ${rec.count} 次` : '墨香词簿雅藏佳句',
+      dateKey: getTodayDateKey(),
+    });
+  }
+
+  private openFortuneShareCard(result: FortuneSlipResult): void {
+    this.shareCardModal.open({
+      kind: 'fortune',
+      headline: `墨香竹筒 · ${result.grade}`,
+      quoteText: result.poem.text,
+      meaning: `${result.poem.meaning}\n${result.commentary}`,
+      origin: result.poem.origin,
+      subtitle: `今日一签 · ${result.grade}`,
+      dateKey: result.dateKey,
+    });
+  }
+
+  private openLevelShareCard(): void {
+    const summary = this.lastCompletion;
+    if (!this.puzzle || this.puzzle.words.length === 0) return;
+
+    // Pick the most poetic / longest word in this puzzle as the centerpiece quote
+    const sortedWords = [...this.puzzle.words].sort(
+      (a, b) =>
+        (b.entry.origin ? 10 : 0) + b.length - ((a.entry.origin ? 10 : 0) + a.length)
+    );
+    const featured = sortedWords[0];
+    const others = this.puzzle.words
+      .filter((w) => w.id !== featured.id)
+      .map((w) => w.entry.text);
+
+    const pack = getWordPack(this.save.activePackId);
+    let headline = `${pack.name} · 第 ${this.puzzle.level} 关`;
+    let kind: ShareCardPayload['kind'] = 'level';
+    if (this.mode === 'daily') {
+      headline = `每日一卷 · ${formatShortDate(this.dailyDateKey)}`;
+      kind = 'daily';
+    } else if (this.mode === 'scroll' && summary?.scroll) {
+      headline = `《${summary.scroll.title}》第${CN_CHAPTER_NUMS[summary.scrollChapter] ?? summary.scrollChapter}回`;
+    } else if (this.mode === 'feihua' && summary?.feihua) {
+      headline = `飞花雅令「${summary.feihua.char}」· 第${CN_CHAPTER_NUMS[summary.feihuaTier] ?? summary.feihuaTier}阶`;
+    } else if (this.mode === 'review') {
+      headline = '墨香词簿 · 温故复习卷';
+    }
+
+    const ratingMeta = summary ? RATING_META[summary.rating] : null;
+    const elapsed = summary
+      ? summary.elapsedSec >= 60
+        ? `${Math.floor(summary.elapsedSec / 60)}分${summary.elapsedSec % 60}秒`
+        : `${summary.elapsedSec}秒`
+      : '';
+    const subtitleParts: string[] = [];
+    if (ratingMeta) subtitleParts.push(ratingMeta.label);
+    if (elapsed) subtitleParts.push(`用时 ${elapsed}`);
+    if (summary?.isExam) subtitleParts.push('殿试盲考');
+    if (this.mode === 'daily' && this.save.daily.streak > 0) {
+      subtitleParts.push(`连签 ${this.save.daily.streak} 天`);
+    }
+
+    this.shareCardModal.open({
+      kind,
+      headline,
+      quoteText: featured.entry.text,
+      meaning: featured.entry.meaning,
+      origin: featured.entry.origin,
+      rating: summary?.rating,
+      subtitle: subtitleParts.join(' · ') || '展卷寻字 · 墨韵生香',
+      dateKey: this.mode === 'daily' ? this.dailyDateKey : getTodayDateKey(),
+      extraWords: others,
+    });
+  }
+
   private handleSaveImported(nextSave: SaveData): void {
     this.save = nextSave;
+    ensureDailyQuestsState(this.save);
     sound.setMuted(this.save.muted);
     sound.setAmbient(this.save.ambientMusic);
     this.inkLayer.setReducedMotion(this.save.reducedMotion);
     document.documentElement.toggleAttribute('data-reduced-motion', this.save.reducedMotion);
     this.applyFontScale(this.save.fontSize);
     this.applyTheme(this.save.theme);
+    this.onboardingStep = this.save.onboardingDone ? 3 : 0;
     this.stopRushTimer();
     this.rush = null;
     this.mode = 'pack';
@@ -1189,6 +1495,29 @@ export class WordCrossApp {
     this.closeWinModal();
     this.closeResetModal();
     this.loadCurrentLevel();
+  }
+
+  private enterFeihuaTier(lingChar: string, tier: number): void {
+    this.stopRushTimer();
+    this.rush = null;
+    this.activeFeihuaChar = lingChar;
+    this.activeFeihuaTier = tier;
+    this.mode = 'feihua';
+    this.closeWinModal();
+    this.closeResetModal();
+    this.loadCurrentLevel();
+  }
+
+  private startReviewRun(priorityTexts: string[]): void {
+    this.stopRushTimer();
+    this.rush = null;
+    this.reviewPriorityTexts = priorityTexts;
+    this.reviewSessionCounter += 1;
+    this.mode = 'review';
+    this.closeWinModal();
+    this.closeResetModal();
+    this.loadCurrentLevel();
+    this.showToast('温故复习卷已展卷，巩固生疏与心头好佳句');
   }
 
   private exitSpecialMode(): void {
@@ -1264,6 +1593,9 @@ export class WordCrossApp {
     const coinsEarned = Math.min(80, Math.floor(run.score / 35) + run.boardsCleared * 6);
     this.save.coins += coinsEarned;
     const convertedHints = convertCoinsToHints(this.save);
+    if (run.boardsCleared > 0) {
+      recordDailyQuestEvent(this.save, 'special_clear', 1);
+    }
     const newlyUnlocked = this.syncAchievementsSilently();
     persistSaveData(this.save);
 
@@ -1328,6 +1660,20 @@ export class WordCrossApp {
       }
       return;
     }
+    if (this.mode === 'feihua' && this.activeFeihuaChar) {
+      const def = getFeihuaCharDef(this.activeFeihuaChar);
+      if (def && this.activeFeihuaTier < def.tiers) {
+        this.enterFeihuaTier(def.char, this.activeFeihuaTier + 1);
+      } else {
+        this.exitSpecialMode();
+        this.openScrollsHall('feihua');
+      }
+      return;
+    }
+    if (this.mode === 'review') {
+      this.startReviewRun(this.reviewPriorityTexts);
+      return;
+    }
     this.goToLevel(this.puzzle.level + 1);
   }
 
@@ -1374,6 +1720,22 @@ export class WordCrossApp {
     this.showToast(mode === 'meaning' ? '已切为「读义猜词」模式' : '已切为「隐谜自考」模式');
   }
 
+  private setJudgeMode(mode: JudgeMode): void {
+    this.save.judgeMode = mode;
+    this.examJudgedWrongKeys.clear();
+    this.examJudgedCorrectKeys.clear();
+    persistSaveData(this.save);
+    this.loadCurrentLevel();
+  }
+
+  private setExamDecoys(enabled: boolean): void {
+    this.save.examDecoys = enabled;
+    persistSaveData(this.save);
+    if (this.isExamActive()) {
+      this.loadCurrentLevel();
+    }
+  }
+
   /* ==================== 关卡装载与持久化 ==================== */
 
   private loadCurrentLevel(): void {
@@ -1383,6 +1745,8 @@ export class WordCrossApp {
     }
 
     this.placements = {};
+    this.examJudgedWrongKeys.clear();
+    this.examJudgedCorrectKeys.clear();
     this.levelStartedAt = Date.now();
     this.levelMistakes = 0;
     this.levelHintsUsed = 0;
@@ -1391,30 +1755,20 @@ export class WordCrossApp {
       this.currentCombo = 0;
     }
 
+    const mixedPack = getWordPack('mixed');
+    let savedPlacements: Record<string, string> | null = null;
+    let savedSeed: number | undefined;
+
     if (this.mode === 'rush' && this.rush) {
-      const mixedPack = getWordPack('mixed');
       this.puzzle = generateRushPuzzle(mixedPack, this.rush.round, this.rush.seed);
     } else if (this.mode === 'daily') {
-      const mixedPack = getWordPack('mixed');
       this.puzzle = generateDailyPuzzle(mixedPack, this.dailyDateKey);
-
-      const validTileIds = new Set(this.puzzle.candidates.map((t) => t.tileId));
-      const blankSet = new Set(this.puzzle.blankKeys);
-      const seedMatches =
-        this.save.daily.puzzleSeed === undefined ||
-        this.save.daily.puzzleSeed === this.puzzle.seed;
-      if (this.save.daily.activeDate === this.dailyDateKey && seedMatches && this.save.daily.placements) {
-        const used = new Set<string>();
-        for (const [k, tid] of Object.entries(this.save.daily.placements)) {
-          if (blankSet.has(k) && validTileIds.has(tid) && !used.has(tid)) {
-            this.placements[k] = tid;
-            used.add(tid);
-          }
-        }
+      if (this.save.daily.activeDate === this.dailyDateKey && this.save.daily.placements) {
+        savedPlacements = this.save.daily.placements;
+        savedSeed = this.save.daily.puzzleSeed;
       }
     } else if (this.mode === 'scroll' && this.activeScrollId) {
       const scroll = getThemedScroll(this.activeScrollId);
-      const mixedPack = getWordPack('mixed');
       if (scroll) {
         const scrollPack = buildScrollPack(scroll, mixedPack.entries);
         this.puzzle = generatePuzzle(scrollPack, this.activeScrollChapter);
@@ -1422,6 +1776,33 @@ export class WordCrossApp {
         this.mode = 'pack';
         this.puzzle = generatePuzzle(getWordPack(this.save.activePackId), 1);
       }
+    } else if (this.mode === 'feihua' && this.activeFeihuaChar) {
+      const fhPack = buildFeihuaPack(this.activeFeihuaChar, mixedPack.entries);
+      this.puzzle = generatePuzzle(fhPack, this.activeFeihuaTier);
+    } else if (this.mode === 'review') {
+      const priorityEntries: WordEntry[] = [];
+      const seen = new Set<string>();
+      for (const text of this.reviewPriorityTexts) {
+        if (seen.has(text)) continue;
+        const found = findEntryInPacks(text);
+        if (found) {
+          seen.add(text);
+          priorityEntries.push({ ...found.entry, sourcePackId: found.packId });
+        }
+      }
+      const masteredPool: WordEntry[] = Object.values(this.save.wordbook).map((r) => ({
+        text: r.text,
+        meaning: r.meaning,
+        origin: r.origin,
+        tag: r.tag,
+        sourcePackId: r.packId,
+      }));
+      const fallback = masteredPool.length >= 25 ? [...masteredPool, ...mixedPack.entries] : mixedPack.entries;
+      this.puzzle = generateReviewPuzzle(
+        priorityEntries,
+        fallback,
+        (Date.now() & 0xffffff) + this.reviewSessionCounter * 97
+      );
     } else {
       this.mode = 'pack';
       const pack = getWordPack(this.save.activePackId);
@@ -1433,17 +1814,29 @@ export class WordCrossApp {
       }
       this.puzzle = generatePuzzle(pack, level);
 
+      if (progress.activeLevel === level && progress.placements) {
+        savedPlacements = progress.placements;
+        savedSeed = progress.puzzleSeed;
+      }
+    }
+
+    // In Exam ("殿试盲考") mode with decoys enabled, append 2 plausible decoy tiles
+    if (this.isExamActive() && this.save.examDecoys) {
+      this.puzzle = {
+        ...this.puzzle,
+        candidates: buildCandidatesWithDecoys(this.puzzle, mixedPack.entries, 2),
+      };
+    }
+
+    // Safely restore placements only if seed matches
+    if (savedPlacements && (savedSeed === undefined || savedSeed === this.puzzle.seed)) {
       const validTileIds = new Set(this.puzzle.candidates.map((t) => t.tileId));
       const blankSet = new Set(this.puzzle.blankKeys);
-      const seedMatches =
-        progress.puzzleSeed === undefined || progress.puzzleSeed === this.puzzle.seed;
-      if (progress.activeLevel === level && seedMatches && progress.placements) {
-        const used = new Set<string>();
-        for (const [k, tid] of Object.entries(progress.placements)) {
-          if (blankSet.has(k) && validTileIds.has(tid) && !used.has(tid)) {
-            this.placements[k] = tid;
-            used.add(tid);
-          }
+      const used = new Set<string>();
+      for (const [k, tid] of Object.entries(savedPlacements)) {
+        if (blankSet.has(k) && validTileIds.has(tid) && !used.has(tid)) {
+          this.placements[k] = tid;
+          used.add(tid);
         }
       }
     }
@@ -1475,7 +1868,14 @@ export class WordCrossApp {
   }
 
   private saveCurrentPlacements(): void {
-    if (this.mode === 'rush' || this.mode === 'scroll') return;
+    if (
+      this.mode === 'rush' ||
+      this.mode === 'scroll' ||
+      this.mode === 'feihua' ||
+      this.mode === 'review'
+    ) {
+      return;
+    }
     if (this.mode === 'daily') {
       this.save.daily.activeDate = this.dailyDateKey;
       this.save.daily.placements = { ...this.placements };
@@ -1570,7 +1970,7 @@ export class WordCrossApp {
       if (!this.placements[k]) return k;
     }
     for (const k of this.puzzle.blankKeys) {
-      if (this.getPlacedChar(k) !== this.puzzle.cells[k].solution) return k;
+      if (!this.isCellLocked(k)) return k;
     }
     return null;
   }
@@ -1590,14 +1990,16 @@ export class WordCrossApp {
           return;
         }
       }
-      for (let step = 1; step <= keys.length; step++) {
-        const k = keys[(startIdx + step) % keys.length];
-        const cell = this.puzzle.cells[k];
-        if (cell.prefilled || this.isCellLocked(k)) continue;
-        if (this.getPlacedChar(k) !== cell.solution) {
-          this.selectedKey = k;
-          this.activeDir = currentWord.dir;
-          return;
+      if (!this.isExamActive()) {
+        for (let step = 1; step <= keys.length; step++) {
+          const k = keys[(startIdx + step) % keys.length];
+          const cell = this.puzzle.cells[k];
+          if (cell.prefilled || this.isCellLocked(k)) continue;
+          if (this.getPlacedChar(k) !== cell.solution) {
+            this.selectedKey = k;
+            this.activeDir = currentWord.dir;
+            return;
+          }
         }
       }
     }
@@ -1664,8 +2066,13 @@ export class WordCrossApp {
     const placedTid = this.placements[key];
     if (placedTid) {
       const placedChar = this.getPlacedChar(key);
-      if (placedChar !== cell.solution || this.selectedKey === key) {
+      const isKnownWrong = this.isExamActive()
+        ? this.examJudgedWrongKeys.has(key)
+        : placedChar !== cell.solution;
+      if (isKnownWrong || this.selectedKey === key) {
         delete this.placements[key];
+        this.examJudgedWrongKeys.delete(key);
+        this.examJudgedCorrectKeys.delete(key);
         this.placementHistory = this.placementHistory.filter((item) => item !== key);
         this.selectedKey = key;
         sound.playClear();
@@ -1703,7 +2110,10 @@ export class WordCrossApp {
     if (!targetKey) return;
 
     if (this.placements[targetKey]) {
-      if (this.getPlacedChar(targetKey) === this.puzzle.cells[targetKey].solution) {
+      const occupiedCorrect =
+        !this.isExamActive() &&
+        this.getPlacedChar(targetKey) === this.puzzle.cells[targetKey].solution;
+      if (occupiedCorrect) {
         const open = this.puzzle.blankKeys.find((k) => !this.placements[k]);
         if (!open) return;
         targetKey = open;
@@ -1713,6 +2123,8 @@ export class WordCrossApp {
 
     const activeWordBefore = this.getActiveWord();
     this.placements[targetKey] = tileId;
+    this.examJudgedWrongKeys.delete(targetKey);
+    this.examJudgedCorrectKeys.delete(targetKey);
     this.finalizePlacementAt(targetKey, activeWordBefore);
   }
 
@@ -1749,31 +2161,62 @@ export class WordCrossApp {
     this.placementHistory = this.placementHistory.filter((k) => k !== targetKey);
     this.placementHistory.push(targetKey);
 
+    this.advanceOnboarding(1);
+
     const placedChar = this.getPlacedChar(targetKey);
     const isCorrect = placedChar === this.puzzle.cells[targetKey].solution;
+    const isExam = this.isExamActive();
     const center = this.getCellViewportCenter(targetKey);
 
     const newlyCompleted = this.checkNewWordCompletions();
     const isDual = newlyCompleted.length >= 2;
 
-    if (isCorrect) {
+    if (isExam) {
+      // Exam mode: do NOT reveal per-cell correctness until word solves or 朱批阅卷
+      this.justPlacedKey = targetKey;
+      if (center) {
+        this.inkLayer.burstInkPlace(center.x, center.y, newlyCompleted.length > 0 ? 3 : 0);
+      }
+      if (newlyCompleted.length > 0) {
+        this.currentCombo += newlyCompleted.length;
+        if (this.currentCombo > this.save.stats.maxCombo) {
+          this.save.stats.maxCombo = this.currentCombo;
+        }
+        recordDailyQuestEvent(this.save, 'combo_hit', this.currentCombo);
+        this.triggerComboBanner(this.currentCombo);
+      }
+    } else if (isCorrect) {
       this.currentCombo += 1;
       if (this.currentCombo > this.save.stats.maxCombo) {
         this.save.stats.maxCombo = this.currentCombo;
       }
+      recordDailyQuestEvent(this.save, 'combo_hit', this.currentCombo);
       if (this.rush && this.rush.active) {
         this.rush.bestComboInRun = Math.max(this.rush.bestComboInRun, this.currentCombo);
         this.rush.score += 10 + Math.min(20, this.currentCombo * 2);
       }
       this.triggerComboBanner(this.currentCombo);
       if (center) {
-        this.inkLayer.burstInkPlace(center.x, center.y, this.currentCombo);
+        const isLingCell =
+          this.mode === 'feihua' &&
+          this.activeFeihuaChar !== null &&
+          placedChar === this.activeFeihuaChar;
+        this.inkLayer.burstInkPlace(
+          center.x,
+          center.y,
+          isLingCell ? Math.max(5, this.currentCombo) : this.currentCombo
+        );
       }
     } else {
       this.currentCombo = 0;
       this.lastComboBanner = null;
       this.levelMistakes += 1;
       this.save.stats.totalMistakes += 1;
+      // Quietly track weak words for "温故组卷"
+      for (const wid of this.puzzle.cells[targetKey].wordIds) {
+        const w = this.puzzle.words.find((item) => item.id === wid);
+        if (w) recordWordMistake(this.save, w.entry.text);
+      }
       if (this.rush && this.rush.active) {
         this.rush.timeLeft = Math.max(1, this.rush.timeLeft - RUSH_MISTAKE_PENALTY_SECONDS);
       }
@@ -1782,6 +2225,19 @@ export class WordCrossApp {
     if (newlyCompleted.length > 0) {
       this.inspectedSolvedWordId = newlyCompleted[0].id;
       this.recordShimmerDelays(newlyCompleted);
+      this.advanceOnboarding(2);
+
+      for (const w of newlyCompleted) {
+        for (const k of this.getWordCellKeys(w)) {
+          this.examJudgedWrongKeys.delete(k);
+          this.examJudgedCorrectKeys.delete(k);
+        }
+        if (this.mode === 'review' && this.levelMistakes === 0) {
+          clearWordMistake(this.save, w.entry.text);
+        }
+      }
+
+      recordDailyQuestEvent(this.save, 'words_solved', newlyCompleted.length);
 
       if (isDual) {
         this.save.stats.dualIntersections += 1;
@@ -1797,7 +2253,6 @@ export class WordCrossApp {
         );
       }
 
-      // Emit ink-gold particle flow along completed cells
       const pts: Array<{ x: number; y: number }> = [];
       for (const w of newlyCompleted) {
         for (const k of this.getWordCellKeys(w)) {
@@ -1817,6 +2272,13 @@ export class WordCrossApp {
       } else {
         const maxLen = Math.max(...newlyCompleted.map((w) => w.length));
         sound.playWordComplete(maxLen);
+      }
+    } else if (isExam) {
+      sound.playPlace(this.placeStepCount++, 0);
+      // If all blanks are filled in exam mode yet puzzle isn't solved, gently hint to judge
+      const allFilled = this.puzzle.blankKeys.every((k) => Boolean(this.placements[k]));
+      if (allFilled) {
+        this.showToast('全盘已满尚有斟酌处，可点「朱批阅卷」批红核验');
       }
     } else if (isCorrect) {
       this.justPlacedKey = targetKey;
@@ -1865,7 +2327,6 @@ export class WordCrossApp {
   }
 
   private syncAchievementsSilently(): number {
-    // Also auto-unlock free themes when cleared threshold is met
     const totalCleared = getTotalClearedCount(this.save);
     for (const t of THEMES) {
       if (isThemeFreeUnlocked(t, totalCleared) && !this.save.unlockedThemes.includes(t.id)) {
@@ -1882,7 +2343,8 @@ export class WordCrossApp {
   }
 
   private onLevelCompleted(): void {
-    // Special fast-flow handling for Rush mode ("飞花雅试")
+    this.completeOnboarding();
+
     if (this.mode === 'rush' && this.rush && this.rush.active) {
       this.rush.boardsCleared += 1;
       this.rush.round += 1;
@@ -1902,8 +2364,13 @@ export class WordCrossApp {
     const rankBefore = getRankInfo(getTotalClearedCount(this.save));
     const rating = computeLevelRating(this.levelMistakes, this.levelHintsUsed);
     const elapsedSec = Math.max(1, Math.round((Date.now() - this.levelStartedAt) / 1000));
+    const isExam = this.isExamActive();
+
     if (rating === 'miao') {
       this.save.stats.flawlessLevels += 1;
+    }
+    if (isExam) {
+      this.save.stats.examLevelsCleared += 1;
     }
 
     let firstClear = false;
@@ -1912,6 +2379,8 @@ export class WordCrossApp {
     let isMilestone = false;
     let scrollDef: ThemedScrollDef | null = null;
     let scrollJustFinished = false;
+    let feihuaDef: FeihuaCharDef | null = null;
+    let feihuaMastered = false;
     let rewardStudyItemName: string | null = null;
 
     if (this.mode === 'daily') {
@@ -1925,8 +2394,6 @@ export class WordCrossApp {
         );
         coinsEarned = COINS_PER_DAILY;
         bonusHints = DAILY_BONUS_HINTS;
-        this.save.coins += coinsEarned;
-        this.save.hints += bonusHints;
       }
     } else if (this.mode === 'scroll' && this.activeScrollId) {
       scrollDef = getThemedScroll(this.activeScrollId) ?? null;
@@ -1940,23 +2407,41 @@ export class WordCrossApp {
         );
         firstClear = res.firstClear;
         scrollJustFinished = res.scrollJustFinished;
-        if (firstClear) {
-          coinsEarned += COINS_PER_SCROLL_CHAPTER;
-        }
+        if (firstClear) coinsEarned += COINS_PER_SCROLL_CHAPTER;
         if (scrollJustFinished) {
           coinsEarned += scrollDef.rewardCoins;
           bonusHints += scrollDef.rewardHints;
           if (scrollDef.rewardStudyItemId) {
             const added = unlockStudyItemInSave(this.save, scrollDef.rewardStudyItemId);
             if (added) {
-              const item = getStudyItem(scrollDef.rewardStudyItemId);
-              rewardStudyItemName = item?.name ?? null;
+              rewardStudyItemName = getStudyItem(scrollDef.rewardStudyItemId)?.name ?? null;
             }
           }
         }
-        this.save.coins += coinsEarned;
-        this.save.hints += bonusHints;
       }
+    } else if (this.mode === 'feihua' && this.activeFeihuaChar) {
+      feihuaDef = getFeihuaCharDef(this.activeFeihuaChar) ?? null;
+      if (feihuaDef) {
+        const res = recordFeihuaTierComplete(
+          this.save,
+          feihuaDef.char,
+          this.activeFeihuaTier,
+          feihuaDef.tiers,
+          rating
+        );
+        firstClear = res.firstClear;
+        feihuaMastered = res.charMastered;
+        this.save.stats.feihuaCleared += 1;
+        if (firstClear) coinsEarned += COINS_PER_FEIHUA_TIER;
+        if (feihuaMastered) {
+          coinsEarned += feihuaDef.rewardCoins;
+          bonusHints += feihuaDef.rewardHints;
+        }
+      }
+    } else if (this.mode === 'review') {
+      firstClear = true;
+      this.save.stats.reviewCleared += 1;
+      coinsEarned = COINS_PER_REVIEW;
     } else {
       const progress = getPackProgress(this.save, this.puzzle.packId);
       isMilestone = isMilestoneLevel(this.puzzle.level);
@@ -1964,7 +2449,6 @@ export class WordCrossApp {
         firstClear = true;
         progress.completedLevels.push(this.puzzle.level);
         coinsEarned = COINS_PER_LEVEL + (isMilestone ? COINS_PER_MILESTONE_BONUS : 0);
-        this.save.coins += coinsEarned;
       }
       if (!progress.ratings) progress.ratings = {};
       progress.ratings[this.puzzle.level] = pickBetterRating(
@@ -1974,6 +2458,23 @@ export class WordCrossApp {
       if (this.puzzle.level >= progress.unlockedLevel) {
         progress.unlockedLevel = this.puzzle.level + 1;
       }
+    }
+
+    if (isExam && coinsEarned > 0) {
+      coinsEarned = Math.round(coinsEarned * EXAM_COIN_MULTIPLIER);
+    }
+
+    this.save.coins += coinsEarned;
+    this.save.hints += bonusHints;
+
+    // Progress daily quests
+    let newQuestsReadyCount = 0;
+    newQuestsReadyCount += recordDailyQuestEvent(this.save, 'levels_cleared', 1);
+    if (this.levelMistakes === 0) {
+      newQuestsReadyCount += recordDailyQuestEvent(this.save, 'flawless_clear', 1);
+    }
+    if (this.mode !== 'pack') {
+      newQuestsReadyCount += recordDailyQuestEvent(this.save, 'special_clear', 1);
     }
 
     const coinConvertedHints = convertCoinsToHints(this.save);
@@ -1994,9 +2495,13 @@ export class WordCrossApp {
       scroll: scrollDef,
       scrollChapter: this.activeScrollChapter,
       scrollJustFinished,
+      feihua: feihuaDef,
+      feihuaTier: this.activeFeihuaTier,
+      feihuaMastered,
       rewardStudyItemName,
       firstClear,
       isMilestone,
+      isExam,
       rating,
       mistakes: this.levelMistakes,
       hintsUsed: this.levelHintsUsed,
@@ -2009,6 +2514,7 @@ export class WordCrossApp {
       rankBonusHints,
       streak: this.save.daily.streak,
       newAchievementsCount,
+      newQuestsReadyCount,
     };
 
     persistSaveData(this.save);
@@ -2016,7 +2522,7 @@ export class WordCrossApp {
     if (promoted) {
       sound.playRankUp();
       this.inkLayer.burstCelebration('rank');
-    } else if (scrollJustFinished || newAchievementsCount > 0) {
+    } else if (scrollJustFinished || feihuaMastered || newAchievementsCount > 0) {
       sound.playAchievement();
       this.inkLayer.burstCelebration('achievement');
     } else {
@@ -2039,12 +2545,17 @@ export class WordCrossApp {
       usedBy.set(tid, k);
     }
 
+    // Prefer genuine (non-decoy) unused tile matching char
+    for (const tile of this.puzzle.candidates) {
+      if (!tile.isDecoy && tile.char === char && !usedBy.has(tile.tileId)) {
+        return tile.tileId;
+      }
+    }
     for (const tile of this.puzzle.candidates) {
       if (tile.char === char && !usedBy.has(tile.tileId)) {
         return tile.tileId;
       }
     }
-
     for (const tile of this.puzzle.candidates) {
       if (tile.char === char) {
         const holder = usedBy.get(tile.tileId);
@@ -2055,6 +2566,7 @@ export class WordCrossApp {
           this.getPlacedChar(holder) !== this.puzzle.cells[holder].solution
         ) {
           delete this.placements[holder];
+          this.examJudgedWrongKeys.delete(holder);
           return tile.tileId;
         }
       }
@@ -2070,7 +2582,7 @@ export class WordCrossApp {
       );
       return `提示锦囊不足（需 ${need} 枚）· 约 ${remSec} 秒后自动静补`;
     }
-    return `提示锦囊不足（需 ${need} 枚），通关、签录或领印谱可获赠`;
+    return `提示锦囊不足（需 ${need} 枚），通关、日课、求签或领印谱均可获赠`;
   }
 
   private useHintChar(): void {
@@ -2107,7 +2619,14 @@ export class WordCrossApp {
       this.lastRefillAnchor = Date.now();
     }
 
+    for (const wid of this.puzzle.cells[targetKey].wordIds) {
+      const w = this.puzzle.words.find((item) => item.id === wid);
+      if (w) recordWordMistake(this.save, w.entry.text);
+    }
+
     this.placements[targetKey] = tid;
+    this.examJudgedWrongKeys.delete(targetKey);
+    this.examJudgedCorrectKeys.add(targetKey);
     this.placementHistory = this.placementHistory.filter((k) => k !== targetKey);
     this.placementHistory.push(targetKey);
     this.justPlacedKey = targetKey;
@@ -2122,6 +2641,7 @@ export class WordCrossApp {
     if (newly.length > 0) {
       this.inspectedSolvedWordId = newly[0].id;
       this.recordShimmerDelays(newly);
+      recordDailyQuestEvent(this.save, 'words_solved', newly.length);
       if (this.isPuzzleComplete()) {
         this.onLevelCompleted();
       } else {
@@ -2158,6 +2678,8 @@ export class WordCrossApp {
       this.lastRefillAnchor = Date.now();
     }
 
+    recordWordMistake(this.save, word.entry.text);
+
     const keys = this.getWordCellKeys(word);
     for (const k of keys) {
       const cell = this.puzzle.cells[k];
@@ -2179,7 +2701,10 @@ export class WordCrossApp {
     this.justCompletedCellDelays.clear();
 
     const newly = this.checkNewWordCompletions();
-    if (newly.length > 0) this.inspectedSolvedWordId = newly[0].id;
+    if (newly.length > 0) {
+      this.inspectedSolvedWordId = newly[0].id;
+      recordDailyQuestEvent(this.save, 'words_solved', newly.length);
+    }
     this.recordShimmerDelays(newly);
 
     if (this.isPuzzleComplete()) {
@@ -2197,10 +2722,17 @@ export class WordCrossApp {
   private useClearWrong(): void {
     let cleared = 0;
     let firstCleared: string | null = null;
+    const isExam = this.isExamActive();
+
     for (const k of this.puzzle.blankKeys) {
       if (this.placements[k] && !this.isCellLocked(k)) {
-        if (this.getPlacedChar(k) !== this.puzzle.cells[k].solution) {
+        const shouldClear = isExam
+          ? this.examJudgedWrongKeys.has(k)
+          : this.getPlacedChar(k) !== this.puzzle.cells[k].solution;
+        if (shouldClear) {
           delete this.placements[k];
+          this.examJudgedWrongKeys.delete(k);
+          this.examJudgedCorrectKeys.delete(k);
           this.placementHistory = this.placementHistory.filter((item) => item !== k);
           if (!firstCleared) firstCleared = k;
           cleared++;
@@ -2223,6 +2755,8 @@ export class WordCrossApp {
       const k = this.placementHistory[i];
       if (this.placements[k] && !this.isCellLocked(k)) {
         delete this.placements[k];
+        this.examJudgedWrongKeys.delete(k);
+        this.examJudgedCorrectKeys.delete(k);
         this.placementHistory.splice(i, 1);
         this.selectedKey = k;
         this.inspectedSolvedWordId = null;
@@ -2248,6 +2782,8 @@ export class WordCrossApp {
 
   private useResetLevel(): void {
     this.placements = {};
+    this.examJudgedWrongKeys.clear();
+    this.examJudgedCorrectKeys.clear();
     this.placementHistory = [];
     this.inspectedSolvedWordId = null;
     this.completedWordIds.clear();
@@ -2284,18 +2820,32 @@ export class WordCrossApp {
     const summary = this.lastCompletion;
     const isDaily = this.mode === 'daily';
     const isScroll = this.mode === 'scroll';
+    const isFeihua = this.mode === 'feihua';
+    const isReview = this.mode === 'review';
     const pack = getWordPack(this.save.activePackId);
 
     const ratingMeta = RATING_META[summary?.rating ?? 'ya'];
-    const headerSeal = this.winModalBackdrop.querySelector<HTMLElement>('[data-role="win-header-seal"]');
-    if (headerSeal) headerSeal.textContent = isDaily ? '阅' : ratingMeta.seal;
+    const headerSeal = this.winModalBackdrop.querySelector<HTMLElement>(
+      '[data-role="win-header-seal"]'
+    );
+    if (headerSeal) {
+      headerSeal.textContent = isDaily
+        ? '阅'
+        : isFeihua && summary?.feihua
+          ? summary.feihua.char
+          : ratingMeta.seal;
+    }
 
     const titleEl = this.winModalBackdrop.querySelector<HTMLElement>('[data-role="win-title"]')!;
     titleEl.textContent = isDaily
       ? '每日一卷 · 已阅'
       : isScroll && summary?.scroll
         ? `《${summary.scroll.title}》· 完卷`
-        : '本卷圆满';
+        : isFeihua && summary?.feihua
+          ? `飞花雅令「${summary.feihua.char}」· 接令成功`
+          : isReview
+            ? '温故知新 · 完卷'
+            : '本卷圆满';
 
     const body = this.winModalBackdrop.querySelector<HTMLDivElement>('[data-role="win-body"]')!;
     const wordsHtml = this.puzzle.words
@@ -2323,7 +2873,7 @@ export class WordCrossApp {
     const rewardBadges: string[] = [];
     if (summary && summary.coinsEarned > 0) {
       rewardBadges.push(
-        `<span class="win-reward-chip tnum">墨韵币 +${summary.coinsEarned}</span>`
+        `<span class="win-reward-chip tnum">墨韵币 +${summary.coinsEarned}${summary.isExam ? '（殿试×1.5）' : ''}</span>`
       );
     }
     if (summary && summary.bonusHints > 0) {
@@ -2344,6 +2894,11 @@ export class WordCrossApp {
     if (summary && summary.newAchievementsCount > 0) {
       rewardBadges.push(
         `<span class="win-reward-chip is-seal tnum">新钤印谱 +${summary.newAchievementsCount}</span>`
+      );
+    }
+    if (summary && summary.newQuestsReadyCount > 0) {
+      rewardBadges.push(
+        `<span class="win-reward-chip is-gold tnum">日课达标 +${summary.newQuestsReadyCount}</span>`
       );
     }
     if (isDaily) {
@@ -2369,7 +2924,11 @@ export class WordCrossApp {
       ? `每日一卷 · ${formatShortDate(this.dailyDateKey)}`
       : isScroll && summary?.scroll
         ? `《${summary.scroll.title}》第${CN_CHAPTER_NUMS[summary.scrollChapter] ?? summary.scrollChapter}回${summary.scrollJustFinished ? ' · 全卷告成' : ''}`
-        : `${pack.name} · 第 ${this.puzzle.level} 关${summary?.isMilestone ? '（鸿篇）' : ''}`;
+        : isFeihua && summary?.feihua
+          ? `「${summary.feihua.char}」字飞花令 · 第${CN_CHAPTER_NUMS[summary.feihuaTier] ?? summary.feihuaTier}阶${summary.feihuaMastered ? ' · 通令圆满' : ''}`
+          : isReview
+            ? '温故复习卷 · 融会贯通'
+            : `${pack.name} · 第 ${this.puzzle.level} 关${summary?.isMilestone ? '（鸿篇）' : ''}`;
 
     const elapsedStr = summary
       ? summary.elapsedSec >= 60
@@ -2402,6 +2961,13 @@ export class WordCrossApp {
         summary.scrollChapter < summary.scroll.chapters
           ? `续展第${CN_CHAPTER_NUMS[summary.scrollChapter + 1] ?? summary.scrollChapter + 1}回`
           : '返回雅卷书阁';
+    } else if (isFeihua && summary?.feihua) {
+      nextBtn.textContent =
+        summary.feihuaTier < summary.feihua.tiers
+          ? `续接第${CN_CHAPTER_NUMS[summary.feihuaTier + 1] ?? summary.feihuaTier + 1}阶`
+          : '返回飞花图谱';
+    } else if (isReview) {
+      nextBtn.textContent = '再温一卷';
     } else {
       nextBtn.textContent = `续展第 ${this.puzzle.level + 1} 关`;
     }
@@ -2418,6 +2984,7 @@ export class WordCrossApp {
   private renderAll(): void {
     this.renderHeader();
     this.renderBoardHeader();
+    this.renderOnboardingStrip();
     this.renderDeskLedger();
     this.renderClueCard();
     this.renderBoard();
@@ -2447,9 +3014,13 @@ export class WordCrossApp {
 
     const todayKey = getTodayDateKey();
     const dailyDone = this.save.daily.completedDates.includes(todayKey);
+    const hasDailyNotify =
+      !dailyDone ||
+      !hasDrawnTodayFortune(this.save, todayKey) ||
+      getClaimableDailyQuestsCount(this.save, todayKey) > 0;
     const dailyDot = this.root.querySelector<HTMLElement>('[data-role="daily-dot"]');
     const scrollsBtn = this.root.querySelector<HTMLButtonElement>('[data-role="scrolls-btn"]');
-    if (dailyDot) dailyDot.hidden = dailyDone;
+    if (dailyDot) dailyDot.hidden = !hasDailyNotify;
     if (scrollsBtn) scrollsBtn.classList.toggle('is-active', this.mode !== 'pack');
 
     const unclaimedSeals = getUnclaimedAchievementCount(this.save);
@@ -2494,6 +3065,10 @@ export class WordCrossApp {
           modePill.textContent = sc
             ? `《${sc.title}》第${CN_CHAPTER_NUMS[this.activeScrollChapter] ?? this.activeScrollChapter}回`
             : '主题雅卷';
+        } else if (this.mode === 'feihua' && this.activeFeihuaChar) {
+          modePill.textContent = `飞花「${this.activeFeihuaChar}」· 第${CN_CHAPTER_NUMS[this.activeFeihuaTier] ?? this.activeFeihuaTier}阶`;
+        } else if (this.mode === 'review') {
+          modePill.textContent = '温故复习卷';
         } else if (this.mode === 'rush' && this.rush) {
           modePill.textContent = `飞花雅试 · 第 ${this.rush.round} 卷`;
         }
@@ -2541,9 +3116,13 @@ export class WordCrossApp {
         lsModePill.textContent =
           this.mode === 'daily'
             ? formatShortDate(this.dailyDateKey)
-            : this.mode === 'rush'
-              ? `飞花·${this.rush?.round ?? 1}`
-              : '雅卷';
+            : this.mode === 'feihua' && this.activeFeihuaChar
+              ? `飞花·${this.activeFeihuaChar}`
+              : this.mode === 'review'
+                ? '温故'
+                : this.mode === 'rush'
+                  ? `试·${this.rush?.round ?? 1}`
+                  : '雅卷';
       }
     }
 
@@ -2554,10 +3133,22 @@ export class WordCrossApp {
     const sealEl = this.root.querySelector<HTMLElement>('[data-role="board-pack-seal"]');
     const titleEl = this.root.querySelector<HTMLElement>('[data-role="board-stage-title"]');
     const milestoneEl = this.root.querySelector<HTMLElement>('[data-role="board-milestone-tag"]');
+    const examTagEl = this.root.querySelector<HTMLElement>('[data-role="board-exam-tag"]');
+    const examBtn = this.root.querySelector<HTMLButtonElement>('[data-role="exam-judge-btn"]');
     const counterEl = this.root.querySelector<HTMLElement>('[data-role="board-word-counter"]');
 
     if (counterEl) {
       counterEl.textContent = `${this.completedWordIds.size} / ${this.puzzle.words.length} 词`;
+    }
+
+    const isExam = this.isExamActive();
+    if (examTagEl) examTagEl.hidden = !isExam;
+    if (examBtn) {
+      const hasUnlockedPlaced = this.puzzle.blankKeys.some(
+        (k) => Boolean(this.placements[k]) && !this.isCellLocked(k)
+      );
+      examBtn.hidden = !isExam || this.isPuzzleComplete();
+      examBtn.disabled = !hasUnlockedPlaced;
     }
 
     if (this.mode === 'daily') {
@@ -2579,6 +3170,23 @@ export class WordCrossApp {
           : '主题雅卷';
       }
       if (milestoneEl) milestoneEl.hidden = true;
+    } else if (this.mode === 'feihua' && this.activeFeihuaChar) {
+      const fh = getFeihuaCharDef(this.activeFeihuaChar);
+      if (sealEl) {
+        sealEl.textContent = this.activeFeihuaChar;
+        sealEl.dataset.tone = fh?.tone ?? 'gold';
+      }
+      if (titleEl) {
+        titleEl.textContent = `飞花雅令「${this.activeFeihuaChar}」· 第${CN_CHAPTER_NUMS[this.activeFeihuaTier] ?? this.activeFeihuaTier}阶`;
+      }
+      if (milestoneEl) milestoneEl.hidden = true;
+    } else if (this.mode === 'review') {
+      if (sealEl) {
+        sealEl.textContent = '温';
+        sealEl.dataset.tone = 'jade';
+      }
+      if (titleEl) titleEl.textContent = '墨香词簿 · 温故复习卷';
+      if (milestoneEl) milestoneEl.hidden = true;
     } else if (this.mode === 'rush' && this.rush) {
       if (sealEl) {
         sealEl.textContent = '试';
@@ -2598,6 +3206,25 @@ export class WordCrossApp {
 
     this.renderComboRibbon();
     this.renderRushHud();
+  }
+
+  private renderOnboardingStrip(): void {
+    const strip = this.root.querySelector<HTMLElement>('[data-role="onboarding-strip"]');
+    const textEl = this.root.querySelector<HTMLElement>('[data-role="onboarding-text"]');
+    if (!strip || !textEl) return;
+
+    if (this.save.onboardingDone || this.onboardingStep >= 3 || this.mode !== 'pack') {
+      strip.hidden = true;
+      return;
+    }
+
+    const hints = [
+      '初展雅卷：轻点或拖动下方梨木活字，即可落入朱砂焦点格',
+      '观义寻字：右侧已自动展呈脱敏释义谜面，助君妙思连句',
+      '雅趣满案：顶栏「游历」藏有飞花雅令与每日一签，「书斋」可换四时雅境',
+    ];
+    textEl.textContent = hints[this.onboardingStep] ?? hints[0];
+    strip.hidden = false;
   }
 
   private renderComboRibbon(): void {
@@ -2644,12 +3271,8 @@ export class WordCrossApp {
         .filter((n): n is string => Boolean(n));
       artText.textContent = names.length > 0 ? names.slice(0, 2).join(' · ') : '兰亭书斋';
     }
-    if (coinsText) {
-      coinsText.textContent = `${this.save.coins} 币`;
-    }
-    if (hintsText) {
-      hintsText.textContent = `${this.save.hints} 锦囊`;
-    }
+    if (coinsText) coinsText.textContent = `${this.save.coins} 币`;
+    if (hintsText) hintsText.textContent = `${this.save.hints} 锦囊`;
   }
 
   private renderFullscreenState(): void {
@@ -2712,6 +3335,9 @@ export class WordCrossApp {
             <span class="cat-seal-tag is-${meta.tone}">${escapeHtml(meta.label)}</span>
           </div>
           <div class="clue-head-right">
+            <button type="button" class="clue-icon-btn" data-share-word="${escapeHtml(inspectedWord.entry.text)}" data-tip="为此佳句制宣纸书签图留念" aria-label="制笺留念">
+              ${ICONS.scroll}
+            </button>
             <button type="button" class="clue-icon-btn ${isFav ? 'is-fav' : ''}" data-fav-word="${escapeHtml(inspectedWord.entry.text)}" data-tip="${isFav ? '取消心头好收藏' : '纳入词簿心头好'}" aria-label="收藏词条">
               ${isFav ? ICONS.starFilled : ICONS.star}
             </button>
@@ -2741,6 +3367,7 @@ export class WordCrossApp {
 
     const meta = getPackMeta(activeWord.packId);
     const keys = this.getWordCellKeys(activeWord);
+    const isExam = this.isExamActive();
     let filledCount = 0;
     const revealedChars = new Set<string>();
     const slotChips = keys
@@ -2749,10 +3376,12 @@ export class WordCrossApp {
         const cell = this.puzzle.cells[k];
         if (ch) {
           filledCount++;
-          if (cell.prefilled || ch === cell.solution) revealedChars.add(ch);
+          if (cell.prefilled || (!isExam && ch === cell.solution) || this.examJudgedCorrectKeys.has(k)) {
+            revealedChars.add(ch);
+          }
         }
         const isSel = k === this.selectedKey;
-        const isWrong = !cell.prefilled && ch !== null && ch !== cell.solution;
+        const isWrong = !cell.prefilled && ch !== null && (isExam ? this.examJudgedWrongKeys.has(k) : ch !== cell.solution);
         const cls = [
           'clue-slot',
           cell.prefilled ? 'is-fixed' : ch ? (isWrong ? 'is-wrong' : 'is-filled') : 'is-empty',
@@ -2821,6 +3450,7 @@ export class WordCrossApp {
 
     const activeWord = this.getActiveWord();
     const activeWordKeys = new Set(activeWord ? this.getWordCellKeys(activeWord) : []);
+    const isExam = this.isExamActive();
 
     const parts: string[] = [];
     for (let r = 0; r < this.puzzle.rows; r++) {
@@ -2841,10 +3471,28 @@ export class WordCrossApp {
         if (activeWordKeys.has(key) && !inCompleted) classes.push('is-in-active-word');
         if (inCompleted) classes.push('is-completed-word');
 
+        // Highlight Feihua Ling key character cells with gilded floral-seal frame!
+        if (
+          this.mode === 'feihua' &&
+          this.activeFeihuaChar &&
+          cell.solution === this.activeFeihuaChar
+        ) {
+          classes.push('is-feihua-key');
+        }
+
         let isWrong = false;
-        if (!cell.prefilled && placedChar !== null) {
-          if (placedChar === cell.solution) {
-            if (!inCompleted) classes.push('is-filled-correct', 'is-draggable-cell');
+        if (!cell.prefilled && placedChar !== null && !inCompleted) {
+          if (isExam) {
+            if (this.examJudgedWrongKeys.has(key)) {
+              isWrong = true;
+              classes.push('is-filled-wrong', 'is-draggable-cell');
+            } else if (this.examJudgedCorrectKeys.has(key)) {
+              classes.push('is-filled-correct', 'is-draggable-cell');
+            } else {
+              classes.push('is-filled-pending', 'is-draggable-cell');
+            }
+          } else if (placedChar === cell.solution) {
+            classes.push('is-filled-correct', 'is-draggable-cell');
           } else {
             isWrong = true;
             classes.push('is-filled-wrong', 'is-draggable-cell');
@@ -2894,9 +3542,11 @@ export class WordCrossApp {
     const padY = (parseFloat(styles.paddingTop) || 16) + (parseFloat(styles.paddingBottom) || 16);
     const headerEl = frame.querySelector<HTMLElement>('[data-role="board-scroll-header"]');
     const headerH = headerEl ? headerEl.offsetHeight + 12 : 36;
+    const obEl = frame.querySelector<HTMLElement>('[data-role="onboarding-strip"]');
+    const obH = obEl && !obEl.hidden ? obEl.offsetHeight + 10 : 0;
 
     const availW = Math.max(180, frame.clientWidth - padX - 8);
-    const availH = Math.max(160, frame.clientHeight - padY - headerH - 8);
+    const availH = Math.max(150, frame.clientHeight - padY - headerH - obH - 8);
 
     const isCompactViewport = window.innerWidth <= 860 || window.innerHeight <= 700;
     const maxDim = Math.max(this.puzzle.cols, this.puzzle.rows);
@@ -2907,10 +3557,10 @@ export class WordCrossApp {
 
     const scaleCap = isCompactViewport
       ? this.save.fontSize === 'xlarge'
-        ? 78
+        ? 76
         : this.save.fontSize === 'large'
-          ? 72
-          : 64
+          ? 70
+          : 62
       : this.save.fontSize === 'xlarge'
         ? 96
         : this.save.fontSize === 'large'
@@ -2925,23 +3575,34 @@ export class WordCrossApp {
 
   private renderCandidates(): void {
     const gridEl = this.root.querySelector<HTMLDivElement>('[data-role="candidate-grid"]')!;
+    const trayLabel = this.root.querySelector<HTMLElement>('[data-role="candidate-tray-label"]');
     const usedIds = new Set(Object.values(this.placements));
+
+    if (trayLabel) {
+      const decoyCnt = this.puzzle.candidates.filter((t) => t.isDecoy).length;
+      trayLabel.textContent =
+        decoyCnt > 0 ? `雕版活字盘（含 ${decoyCnt} 枚干扰字）` : '雕版活字盘';
+    }
 
     gridEl.innerHTML = this.puzzle.candidates
       .map((tile) => {
         const used = usedIds.has(tile.tileId);
-        return `<button type="button" class="candidate-tile ${used ? 'is-used' : ''}" data-tile-id="${tile.tileId}" ${used ? 'disabled' : ''} aria-label="候选活字 ${escapeHtml(tile.char)}">${escapeHtml(tile.char)}</button>`;
+        const shuffleCls = this.justShuffledTray && !used ? 'is-shuffling' : '';
+        return `<button type="button" class="candidate-tile ${used ? 'is-used' : ''} ${shuffleCls}" data-tile-id="${tile.tileId}" ${used ? 'disabled' : ''} aria-label="候选活字 ${escapeHtml(tile.char)}">${escapeHtml(tile.char)}</button>`;
       })
       .join('');
   }
 
   private renderToolsState(): void {
     const done = this.isPuzzleComplete();
+    const isExam = this.isExamActive();
     const hasWrong = this.puzzle.blankKeys.some(
       (k) =>
         this.placements[k] &&
         !this.isCellLocked(k) &&
-        this.getPlacedChar(k) !== this.puzzle.cells[k].solution
+        (isExam
+          ? this.examJudgedWrongKeys.has(k)
+          : this.getPlacedChar(k) !== this.puzzle.cells[k].solution)
     );
     const hasEditablePlaced = this.puzzle.blankKeys.some(
       (k) => Boolean(this.placements[k]) && !this.isCellLocked(k)

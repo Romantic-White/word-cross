@@ -36,6 +36,9 @@ export const COINS_PER_LEVEL = 15;
 export const COINS_PER_MILESTONE_BONUS = 10;
 export const COINS_PER_DAILY = 25;
 export const COINS_PER_SCROLL_CHAPTER = 18;
+export const COINS_PER_FEIHUA_TIER = 18;
+export const COINS_PER_REVIEW = 12;
+export const EXAM_COIN_MULTIPLIER = 1.5;
 export const COINS_PER_HINT = 30;
 export const DAILY_BONUS_HINTS = 2;
 export const RANK_UP_BONUS_HINTS = 1;
@@ -117,6 +120,11 @@ export function getTotalClearedCount(save: SaveData): number {
   if (save.scrolls) {
     for (const scrollState of Object.values(save.scrolls)) {
       count += scrollState.completedChapters.length;
+    }
+  }
+  if (save.feihua) {
+    for (const fhState of Object.values(save.feihua)) {
+      count += fhState.completedTiers.length;
     }
   }
   return count;
