@@ -99,7 +99,7 @@ import {
   toggleFullscreen,
 } from './fullscreen.ts';
 
-export const APP_VERSION = 'v0.1.4';
+export const APP_VERSION = 'v0.1.5';
 const DRAG_THRESHOLD_PX = 8;
 const CN_CHAPTER_NUMS = ['', '壹', '贰', '叁', '肆', '伍'];
 

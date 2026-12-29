@@ -1,5 +1,6 @@
 import type { WordEntry, WordPack } from '../../types.ts';
 import { PROVERBS_PART_2 } from './proverbs-part2.ts';
+import { PROVERBS_PART_3 } from './proverbs-part3.ts';
 
 /**
  * 圣贤格言词库：精选逾千条 100% 原文准确无错字的国学经典名言、论语孟子老庄菜根谭警句与家训格言。
@@ -90,7 +91,6 @@ const PROVERBS_PART_1: readonly WordEntry[] = [
   { text: '人不学不知道', meaning: '人不认真学习就难以通晓做人与治事的真理。', origin: '《礼记·学记》', tag: '礼记' },
   { text: '教学相长', meaning: '教导别人与自己学习互相促进、共同提高。', origin: '《礼记·学记》', tag: '礼记' },
   { text: '独学而无友', meaning: '独自闭门学习而没有志同道合的朋友交流切磋。', origin: '《礼记·学记》', tag: '礼记' },
-  { text: '则孤陋而寡闻', meaning: '就会变得眼界狭隘、学识浅薄、见闻孤陋。', origin: '《礼记·学记》', tag: '礼记' },
   { text: '大道之行也', meaning: '崇高大道得以实行的理想大同社会。', origin: '《礼记·礼运》', tag: '礼记' },
   { text: '天下为公', meaning: '天下属于全天下百姓共有，任人唯贤讲信修睦。', origin: '《礼记·礼运》', tag: '礼记' },
   { text: '凡事预则立', meaning: '无论做什么事，事先有周密准备就能顺利成功。', origin: '《礼记·中庸》', tag: '中庸' },
@@ -119,7 +119,6 @@ const PROVERBS_PART_1: readonly WordEntry[] = [
   { text: '大方无隅大器晚成', meaning: '真正宏大卓越的器才往往需要长久历练方能大成。', origin: '《老子·第四十一章》', tag: '老子' },
   { text: '大音希声大象无形', meaning: '最美的声音反而沉静无声，至大境界不拘泥具体形相。', origin: '《老子·第四十一章》', tag: '老子' },
   { text: '吾生也有涯', meaning: '人的生命岁月终究是有限度的。', origin: '《庄子·养生主》', tag: '庄子' },
-  { text: '而知也无涯', meaning: '而天地间的知识学问却浩瀚无边永无止境。', origin: '《庄子·养生主》', tag: '庄子' },
   { text: '君子以自强不息', meaning: '君子效法天道刚健运行，永远奋发自强毫不松懈。', origin: '《周易·乾卦》', tag: '周易' },
   { text: '君子以厚德载物', meaning: '君子效法大地宽厚包容，以深厚德行承载万物。', origin: '《周易·坤卦》', tag: '周易' },
   { text: '穷则变变则通', meaning: '事物走到绝境就要主动变革，变革之后便能通达。', origin: '《周易·系辞下》', tag: '周易' },
@@ -133,7 +132,6 @@ const PROVERBS_PART_1: readonly WordEntry[] = [
   { text: '锲而不舍金石可镂', meaning: '坚持不懈地持续雕刻，连坚硬金石也能雕出花纹。', origin: '《荀子·劝学》', tag: '荀子' },
   { text: '水能载舟亦能覆舟', meaning: '民心像河水，既能托起大船也能掀翻大船。', origin: '《荀子·王制》', tag: '荀子' },
   { text: '青取之于蓝', meaning: '靛青染料是从蓝草中提炼出来的。', origin: '《荀子·劝学》', tag: '荀子' },
-  { text: '而青于蓝', meaning: '颜色却比原来的蓝草还要深沉，喻学生超越老师。', origin: '《荀子·劝学》', tag: '荀子' },
   { text: '冰水为之而寒于水', meaning: '坚冰由水凝结而成，却比水本身更加寒冷清冽。', origin: '《荀子·劝学》', tag: '荀子' },
   { text: '满招损谦受益', meaning: '骄傲自满会招致损失失败，谦虚谨慎则会带来益处。', origin: '《尚书·大禹谟》', tag: '尚书' },
   { text: '为山九仞功亏一篑', meaning: '堆九仞高山只差最后一筐土，喻做事须善始善终。', origin: '《尚书·旅獒》', tag: '尚书' },
@@ -361,7 +359,6 @@ const PROVERBS_PART_1: readonly WordEntry[] = [
   { text: '咬得菜根百事可做', meaning: '能够安守清贫淡泊苦修的人，世间大事皆可担当做成。', origin: '洪应明《菜根谭》', tag: '修身' },
   { text: '静坐常思己过', meaning: '静静安坐时常常反思反省自己的过失与不足。', origin: '《增广贤文》', tag: '修身' },
   { text: '闲谈莫论人非', meaning: '平日闲聊交谈时，切莫在背后议论他人是非长短。', origin: '《增广贤文》', tag: '修身' },
-  { text: '与善人居如入芝兰', meaning: '和品德高尚的善人相处，就像走进芳香芝兰之室。', origin: '《孔子家语》', tag: '情谊' },
   { text: '久而不闻其香', meaning: '相处日久浑然不觉香气，实则早已深受高尚品格熏陶。', origin: '《孔子家语》', tag: '情谊' },
   { text: '近朱者赤近墨者黑', meaning: '接近朱砂会变红、接近墨汁会变黑，喻环境熏陶之大。', origin: '傅玄《太子少傅箴》', tag: '修身' },
   { text: '君子之德风', meaning: '居上位君子的德行如同和风吹拂，润泽感化四方。', origin: '《论语·颜渊》', tag: '论语' },
@@ -457,8 +454,6 @@ const PROVERBS_PART_1: readonly WordEntry[] = [
   { text: '潜龙腾渊鳞爪飞扬', meaning: '潜藏深渊的巨龙腾跃而起，气势磅礴威武非凡。', origin: '梁启超《少年中国说》', tag: '家国' },
   { text: '前途似海来日方长', meaning: '未来前途像大海般辽阔无边，大好岁月正来日方长。', origin: '梁启超《少年中国说》', tag: '家国' },
   { text: '美哉我少年中国', meaning: '赞美朝气蓬勃、充满希望与光辉的少年中国。', origin: '梁启超《少年中国说》', tag: '家国' },
-  { text: '与天不老', meaning: '愿青春中国与天地同寿、长久焕发勃勃生机。', origin: '梁启超《少年中国说》', tag: '家国' },
-  { text: '与国无疆', meaning: '愿奋进少年与祖国山河一同绵延无疆、前程远大。', origin: '梁启超《少年中国说》', tag: '家国' },
   { text: '一叶障目不见泰山', meaning: '一片小叶遮住双眼就看不见巍峨泰山，喻勿被表象蒙蔽。', origin: '《鹖冠子》', tag: '智慧' },
   { text: '两豆塞耳不闻雷霆', meaning: '两粒小豆塞住耳朵便听不见惊雷，喻莫因偏见闭目塞听。', origin: '《鹖冠子》', tag: '智慧' },
   { text: '善泳者溺善骑者堕', meaning: '擅长游泳骑马者若骄傲大意反易失手，提醒时刻戒骄。', origin: '《淮南子》', tag: '警示' },
@@ -476,7 +471,6 @@ const PROVERBS_PART_1: readonly WordEntry[] = [
   { text: '不迁怒不贰过', meaning: '不把怒气发泄到无辜人身上，也不重复犯同样的错误。', origin: '《论语·雍也》', tag: '论语' },
   { text: '君子周而不比', meaning: '君子光明正大广泛团结众人，绝不拉帮结派徇私。', origin: '《论语·为政》', tag: '论语' },
   { text: '君子讷于言', meaning: '有修养的君子说话谨慎稳重，不轻易夸夸其谈。', origin: '《论语·里仁》', tag: '论语' },
-  { text: '而敏于行', meaning: '行动做事却十分敏捷踏实、雷厉风行。', origin: '《论语·里仁》', tag: '论语' },
   { text: '见不贤而内自省也', meaning: '看到别人不好的地方，应当先在心里反省自己有没有。', origin: '《论语·里仁》', tag: '论语' },
   { text: '父母在不远游', meaning: '父母年迈在堂时，子女应多加陪伴照料，远行须有方。', origin: '《论语·里仁》', tag: '论语' },
   { text: '游必有方', meaning: '如果确需外出远行，一定要告知去向让父母安心。', origin: '《论语·里仁》', tag: '论语' },
@@ -624,7 +618,6 @@ const PROVERBS_PART_1: readonly WordEntry[] = [
   { text: '读万卷书', meaning: '广泛刻苦研读万卷典籍，夯实深厚文化与思想底蕴。', origin: '传统治学格言', tag: '治学' },
   { text: '行万里路', meaning: '走出书斋游历万里山河，在广阔天地实践中增长见识。', origin: '传统治学格言', tag: '治学' },
   { text: '偏信则暗', meaning: '只偏听一面之词容易被蒙蔽，难以做出明智正确判断。', origin: '《资治通鉴》', tag: '智慧' },
-  { text: '以诚感人者', meaning: '用一颗真挚诚恳的心去感化对待他人。', origin: '程颐名言', tag: '诚信' },
   { text: '人亦诚而应', meaning: '别人自然也会怀抱同样的真诚来回应与信赖你。', origin: '程颐名言', tag: '诚信' },
   { text: '善学者尽其理', meaning: '真正善于学习的人，能深入探究并彻底掌握事物原理。', origin: '《荀子·大略》', tag: '荀子' },
   { text: '善行者究其难', meaning: '真正善于实践的人，能直面并攻克执行中的重重难关。', origin: '《荀子·大略》', tag: '荀子' },
@@ -670,7 +663,6 @@ const PROVERBS_PART_1: readonly WordEntry[] = [
   { text: '不怨天不尤人', meaning: '面对挫折不埋怨上天、不责怪别人，专心反求诸己。', origin: '《论语·宪问》', tag: '论语' },
   { text: '下学而上达', meaning: '从基础浅近处踏实学起，终能通达高深广博的大道。', origin: '《论语·宪问》', tag: '论语' },
   { text: '巧言乱德', meaning: '花言巧语最容易迷惑人心、败坏质朴敦厚的德行。', origin: '《论语·卫灵公》', tag: '论语' },
-  { text: '以德服人者中心悦', meaning: '以仁德感化他人，别人便会发自内心喜悦诚服。', origin: '《孟子·公孙丑上》', tag: '孟子' },
   { text: '必先苦其心志', meaning: '担当大任前必然先经受心志上的艰苦磨砺考验。', origin: '《孟子·告子下》', tag: '孟子' },
   { text: '劳其筋骨', meaning: '还要经历体魄筋骨上的辛勤劳作与磨炼。', origin: '《孟子·告子下》', tag: '孟子' },
   { text: '曾益其所不能', meaning: '通过层层历练增长过去所不具备的卓越才干。', origin: '《孟子·告子下》', tag: '孟子' },
@@ -738,13 +730,17 @@ const PROVERBS_PART_1: readonly WordEntry[] = [
   { text: '报怨短报恩长', meaning: '对怨恨要尽量简短放下，对恩情则要长久铭记深情回报。', origin: '《弟子规》', tag: '蒙学' },
 ];
 
-export const PROVERBS_ENTRIES: readonly WordEntry[] = [...PROVERBS_PART_1, ...PROVERBS_PART_2];
+export const PROVERBS_ENTRIES: readonly WordEntry[] = [
+  ...PROVERBS_PART_1,
+  ...PROVERBS_PART_2,
+  ...PROVERBS_PART_3,
+];
 
 export const PROVERBS_PACK: WordPack = {
   id: 'proverbs',
   name: '圣贤格言',
   shortName: '格言',
-  description: '精选逾千条国学经典警句，涵括论孟老庄、菜根谭、增广贤文与历代家训，明心见性。',
+  description: '精选逾一千二百条国学经典警句，涵括论孟老庄、诸子百家、菜根谭、增广贤文与历代家训，明心见性。',
   unitLabel: '格言',
   entries: PROVERBS_ENTRIES,
   minWords: 3,

@@ -1,6 +1,8 @@
 import type { WordEntry, WordPack } from '../../types.ts';
 import { POETRY_PART_2 } from './poetry-part2.ts';
 import { POETRY_PART_3 } from './poetry-part3.ts';
+import { POETRY_PART_4 } from './poetry-part4.ts';
+import { POETRY_PART_5 } from './poetry-part5.ts';
 
 /**
  * 诗词名句词库：精选 740+ 句家喻户晓、100% 规范准确的诗词名句。
@@ -171,13 +173,15 @@ export const POETRY_ENTRIES: readonly WordEntry[] = [
   ...POETRY_PART_1,
   ...POETRY_PART_2,
   ...POETRY_PART_3,
+  ...POETRY_PART_4,
+  ...POETRY_PART_5,
 ];
 
 export const POETRY_PACK: WordPack = {
   id: 'poetry',
   name: '诗词名句',
   shortName: '诗词',
-  description: '甄选逾千句脍炙人口的传世诗词名句，涵盖唐诗宋词、诗经楚辞、汉魏乐府与元曲明清佳作。',
+  description: '甄选逾一千七百句脍炙人口的传世诗词名句，涵盖唐诗宋词、诗经楚辞、汉魏乐府与元曲明清佳作。',
   unitLabel: '名句',
   entries: POETRY_ENTRIES,
   minWords: 3,

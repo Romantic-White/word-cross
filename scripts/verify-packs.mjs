@@ -211,10 +211,20 @@ const IDIOM_TYPO_BLACKLIST = {
   自爆自弃: '自暴自弃',
   自鸣不凡: '自命不凡',
   自相矛钝: '自相矛盾',
+  煮豆燃箕: '煮豆燃萁',
+  水清玉洁: '冰清玉洁',
+  沧海明珠: '沧海遗珠',
+  喜逐颜开: '笑逐颜开',
+  光大门楣: '光耀门楣',
+  义气相投: '意气相投',
+  披肝露胆: '披肝沥胆',
+  金石为盟: '金石之盟',
+  乐而忘忧: '乐以忘忧',
+  前事之师: '后事之师',
 };
 
 /**
- * 常见诗词名句错字/张冠李戴黑名单（36 条 -> 规范原文）。
+ * 常见诗词/经典名句错字与张冠李戴黑名单（43 条 -> 规范原文）。
  */
 const POETRY_TYPO_BLACKLIST = {
   天生我才必有用: '天生我材必有用',
@@ -253,6 +263,13 @@ const POETRY_TYPO_BLACKLIST = {
   无可奈何花落处: '无可奈何花落去',
   家祭勿忘告乃翁: '家祭无忘告乃翁',
   粉身碎骨浑不怕: '粉骨碎身浑不怕',
+  一片丹心图报国: '一寸丹心图报国',
+  带霜分紫蟹: '带霜烹紫蟹',
+  大丈夫当如是也: '大丈夫当如此也',
+  读书以明理: '读书在明理',
+  与人和气誉群言: '与人和气察群言',
+  真性清含万象春: '真性清涵万里天',
+  四壁图书府: '东壁图书府',
 };
 
 const REAL_IDIOM_TYPO_MAP = new Map(Object.entries(IDIOM_TYPO_BLACKLIST));
@@ -341,6 +358,12 @@ for (const pack of packs) {
       fail(
         `[${pack.id}] 命中易错诗句黑名单: "${entry.text}" -> 规范应为 "${POETRY_TYPO_MAP.get(entry.text)}"`
       );
+    }
+    for (const [bad, good] of REAL_IDIOM_TYPO_MAP) {
+      if (entry.meaning.includes(bad)) {
+        typoHits++;
+        fail(`[${pack.id}] 词条 "${entry.text}" 释义中命中错字 "${bad}" -> 应为 "${good}"`);
+      }
     }
   }
 

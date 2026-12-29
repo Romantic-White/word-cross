@@ -34,7 +34,7 @@ export const MIXED_PACK: WordPack = {
   id: 'mixed',
   name: '综合雅集',
   shortName: '综合',
-  description: '融汇成语、诗词、格言、俗语、史典、风物与楹联七大词库逾六千四百佳句，纵横交错。',
+  description: '融汇成语、诗词、格言、俗语、史典、风物与楹联七大词库逾九千七百佳句，纵横交错。',
   unitLabel: '词句',
   entries: buildMixedEntries(),
   minWords: 3,
