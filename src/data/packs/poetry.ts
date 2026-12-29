@@ -1,5 +1,6 @@
 import type { WordEntry, WordPack } from '../../types.ts';
 import { POETRY_PART_2 } from './poetry-part2.ts';
+import { POETRY_PART_3 } from './poetry-part3.ts';
 
 /**
  * 诗词名句词库：精选 740+ 句家喻户晓、100% 规范准确的诗词名句。
@@ -166,15 +167,20 @@ const POETRY_PART_1: readonly WordEntry[] = [
   { text: '任尔东西南北风', meaning: '任凭东南西北各方狂风吹袭，始终巍然不动。', origin: '郑燮《竹石》', tag: '清诗' },
 ];
 
-export const POETRY_ENTRIES: readonly WordEntry[] = [...POETRY_PART_1, ...POETRY_PART_2];
+export const POETRY_ENTRIES: readonly WordEntry[] = [
+  ...POETRY_PART_1,
+  ...POETRY_PART_2,
+  ...POETRY_PART_3,
+];
 
 export const POETRY_PACK: WordPack = {
   id: 'poetry',
   name: '诗词名句',
   shortName: '诗词',
-  description: '甄选七百余句脍炙人口的诗词传世名句，涵盖唐诗宋词、诗经楚辞与汉魏乐府，品茗对句，回味雅韵。',
+  description: '甄选逾千句脍炙人口的传世诗词名句，涵盖唐诗宋词、诗经楚辞、汉魏乐府与元曲明清佳作。',
   unitLabel: '名句',
   entries: POETRY_ENTRIES,
   minWords: 3,
   maxWords: 7,
+  tone: 'seal',
 };

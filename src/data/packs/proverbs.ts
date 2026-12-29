@@ -1,10 +1,11 @@
 import type { WordEntry, WordPack } from '../../types.ts';
+import { PROVERBS_PART_2 } from './proverbs-part2.ts';
 
 /**
- * 圣贤格言词库：精选 720+ 条 100% 原文准确无错字的国学经典名言、论语孟子老庄警句与传统俗语谚语。
- * 全部纯规范简体中文、零标点，附准确出处与简明释义（4~8 字，与成语库、诗词库零重叠）。
+ * 圣贤格言词库：精选逾千条 100% 原文准确无错字的国学经典名言、论语孟子老庄菜根谭警句与家训格言。
+ * 全部纯规范简体中文、零标点，附准确出处与简明释义（4~8 字，与其余词库零重叠）。
  */
-export const PROVERBS_ENTRIES: readonly WordEntry[] = [
+const PROVERBS_PART_1: readonly WordEntry[] = [
   // ==================== 《论语》经典名句 ====================
   { text: '学而时习之', meaning: '学习知识并按时反复温习实践，自然心生喜悦。', origin: '《论语·学而》', tag: '论语' },
   { text: '有朋自远方来', meaning: '志同道合的朋友从远方来访，令人由衷喜悦。', origin: '《论语·学而》', tag: '论语' },
@@ -737,13 +738,16 @@ export const PROVERBS_ENTRIES: readonly WordEntry[] = [
   { text: '报怨短报恩长', meaning: '对怨恨要尽量简短放下，对恩情则要长久铭记深情回报。', origin: '《弟子规》', tag: '蒙学' },
 ];
 
+export const PROVERBS_ENTRIES: readonly WordEntry[] = [...PROVERBS_PART_1, ...PROVERBS_PART_2];
+
 export const PROVERBS_PACK: WordPack = {
   id: 'proverbs',
   name: '圣贤格言',
   shortName: '格言',
-  description: '精选七百余条国学经典警句与传世俗语格言，明心见性，字字珠玑。',
+  description: '精选逾千条国学经典警句，涵括论孟老庄、菜根谭、增广贤文与历代家训，明心见性。',
   unitLabel: '格言',
   entries: PROVERBS_ENTRIES,
   minWords: 3,
   maxWords: 7,
+  tone: 'gold',
 };

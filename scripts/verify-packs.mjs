@@ -1,6 +1,9 @@
-import { getWordPack, getWordPacks } from '../src/data/registry.ts';
-import { generateDailyPuzzle, generatePuzzle } from '../src/sim/generator.ts';
+import { getBaseWordPacks, getWordPack, getWordPacks } from '../src/data/registry.ts';
+import { buildScrollPack, THEMED_SCROLLS } from '../src/data/scrolls.ts';
+import { generateDailyPuzzle, generatePuzzle, generateRushPuzzle } from '../src/sim/generator.ts';
 import { validatePuzzle } from '../src/sim/validator.ts';
+import { createDefaultSave, recordMasteredWord, recordScrollChapterComplete } from '../src/storage/save.ts';
+import { exportSaveCode, exportSaveCodeV1, parseSaveImport } from '../src/storage/saveTransfer.ts';
 
 const CJK_ONLY_RE = /^[\u4e00-\u9fff]+$/;
 const TEST_LEVELS = 300;
@@ -288,22 +291,22 @@ for (const pack of packs) {
       invalidLength++;
       fail(`[${pack.id}] 非四字成语: "${entry.text}" (len=${entry.text.length})`);
     }
-    if (pack.id === 'poetry') {
+    if (pack.id === 'poetry' || pack.id === 'history' || pack.id === 'culture') {
       if (entry.text.length < 4 || entry.text.length > 7) {
         invalidLength++;
-        fail(`[${pack.id}] 非 4~7 字诗句: "${entry.text}" (len=${entry.text.length})`);
+        fail(`[${pack.id}] 非 4~7 字词条: "${entry.text}" (len=${entry.text.length})`);
       }
-      if (!entry.origin || entry.origin.trim().length < 3) {
+      if (!entry.origin || entry.origin.trim().length < 2) {
         missingOrigin++;
-        fail(`[${pack.id}] 缺少作者/出处: "${entry.text}"`);
+        fail(`[${pack.id}] 缺少出处: "${entry.text}"`);
       }
     }
-    if (pack.id === 'proverbs') {
+    if (pack.id === 'proverbs' || pack.id === 'folklore') {
       if (entry.text.length < 4 || entry.text.length > 8) {
         invalidLength++;
-        fail(`[${pack.id}] 非 4~8 字格言: "${entry.text}" (len=${entry.text.length})`);
+        fail(`[${pack.id}] 非 4~8 字词条: "${entry.text}" (len=${entry.text.length})`);
       }
-      if (!entry.origin || entry.origin.trim().length < 3) {
+      if (!entry.origin || entry.origin.trim().length < 2) {
         missingOrigin++;
         fail(`[${pack.id}] 缺少出处: "${entry.text}"`);
       }
@@ -338,19 +341,26 @@ for (const pack of packs) {
   );
 }
 
-// Cross-pack overlap check across idioms, poetry, and proverbs
-const idiomsSet = packEntrySets.get('idioms') ?? new Set();
-const poetrySet = packEntrySets.get('poetry') ?? new Set();
-const proverbsSet = packEntrySets.get('proverbs') ?? new Set();
-const overlapIP = [...poetrySet].filter((t) => idiomsSet.has(t));
-const overlapIG = [...proverbsSet].filter((t) => idiomsSet.has(t));
-const overlapPG = [...proverbsSet].filter((t) => poetrySet.has(t));
-if (overlapIP.length > 0 || overlapIG.length > 0 || overlapPG.length > 0) {
-  fail(
-    `基础词库间存在跨库重复词条: 成语∩诗词=${overlapIP.length}, 成语∩格言=${overlapIG.length}, 诗词∩格言=${overlapPG.length}`
-  );
-} else {
-  console.log('  [PASS] 成语 / 诗词 / 格言三库跨库去重检查: 0 重叠');
+// Dynamic pairwise cross-pack overlap check across all base packs
+const basePacks = getBaseWordPacks();
+let totalCrossOverlaps = 0;
+for (let i = 0; i < basePacks.length; i++) {
+  for (let j = i + 1; j < basePacks.length; j++) {
+    const a = basePacks[i];
+    const b = basePacks[j];
+    const setA = packEntrySets.get(a.id) ?? new Set();
+    const setB = packEntrySets.get(b.id) ?? new Set();
+    const overlap = [...setB].filter((t) => setA.has(t));
+    if (overlap.length > 0) {
+      totalCrossOverlaps += overlap.length;
+      fail(
+        `基础词库存在跨库重复: ${a.name}(${a.id}) ∩ ${b.name}(${b.id}) = ${overlap.length} 条 (${overlap.slice(0, 5).join('、')})`
+      );
+    }
+  }
+}
+if (totalCrossOverlaps === 0) {
+  console.log(`  [PASS] ${basePacks.length} 大基础词库两两跨库去重检查: 0 重叠`);
 }
 
 // 2. Verify infinite crossword generator across Levels 1..300 for every pack
@@ -453,6 +463,102 @@ for (let d = 1; d <= 30; d++) {
 }
 console.log(`  ${dailyPassed === 30 ? '[PASS]' : '[FAIL]'} 每日一卷 (daily): ${dailyPassed}/30 天通过`);
 
+// 4. Verify all 18 themed scrolls × 5 chapters (90 themed puzzles)
+console.log(`\n4) 主题雅卷全量校验 (${THEMED_SCROLLS.length} 卷 × 5 回 = ${THEMED_SCROLLS.length * 5} 关)：`);
+let scrollPassed = 0;
+let scrollTotal = 0;
+for (const scroll of THEMED_SCROLLS) {
+  const scrollPack = buildScrollPack(scroll, mixedPack.entries);
+  for (let ch = 1; ch <= scroll.chapters; ch++) {
+    scrollTotal++;
+    try {
+      const sp = generatePuzzle(scrollPack, ch);
+      const res = validatePuzzle(sp);
+      if (!res.valid) {
+        fail(`[scroll:${scroll.id}] 第${ch}回校验失败: ${res.errors.join('; ')}`);
+      } else {
+        scrollPassed++;
+      }
+    } catch (err) {
+      fail(
+        `[scroll:${scroll.id}] 第${ch}回抛出异常: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+}
+console.log(`  ${scrollPassed === scrollTotal ? '[PASS]' : '[FAIL]'} 主题雅卷: ${scrollPassed}/${scrollTotal} 关通过`);
+
+// 5. Verify Rush mode (20 consecutive rounds)
+console.log('\n5) 飞花雅试限时模式校验 (连续 20 轮)：');
+let rushPassed = 0;
+for (let r = 1; r <= 20; r++) {
+  try {
+    const rp = generateRushPuzzle(mixedPack, r, 20261229);
+    const res = validatePuzzle(rp);
+    if (res.valid) rushPassed++;
+    else fail(`[rush] 第${r}轮校验失败: ${res.errors.join('; ')}`);
+  } catch (err) {
+    fail(`[rush] 第${r}轮异常: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+console.log(`  ${rushPassed === 20 ? '[PASS]' : '[FAIL]'} 飞花雅试: ${rushPassed}/20 轮通过`);
+
+// 6. Verify WORDC1 / WORDC2 save transfer roundtrip with extended fields
+console.log('\n6) 跨设备存档码 (WORDC1 / WORDC2) 往返兼容校验：');
+{
+  const sampleSave = createDefaultSave();
+  sampleSave.activePackId = 'culture';
+  sampleSave.theme = 'celadon';
+  sampleSave.clueMode = 'hidden';
+  sampleSave.ambientMusic = true;
+  sampleSave.reducedMotion = true;
+  sampleSave.unlockedThemes = ['xuan', 'night', 'celadon'];
+  sampleSave.studyItems = ['duan_inkstone', 'huzhou_brush'];
+  sampleSave.equippedStudyItems = ['duan_inkstone', 'huzhou_brush'];
+  sampleSave.coins = 85;
+  sampleSave.hints = 9;
+  sampleSave.packs.culture.completedLevels = [1, 2, 3];
+  sampleSave.packs.culture.unlockedLevel = 4;
+  sampleSave.packs.culture.currentLevel = 4;
+  sampleSave.packs.culture.ratings = { 1: 'miao', 2: 'jing', 3: 'ya' };
+  sampleSave.achievements['first_clear'] = { unlockedAt: 1700000000000, claimed: true };
+  sampleSave.favorites = [mixedPack.entries[0].text];
+  sampleSave.stats.maxCombo = 9;
+  sampleSave.stats.rushBestScore = 1860;
+  recordMasteredWord(sampleSave, mixedPack.entries[0], mixedPack.entries[0].sourcePackId ?? 'idioms');
+  recordScrollChapterComplete(sampleSave, THEMED_SCROLLS[0].id, 1, 5, 'miao');
+
+  const v2 = await exportSaveCode(sampleSave);
+  const parsedV2 = await parseSaveImport(v2.code);
+  const v1 = exportSaveCodeV1(sampleSave);
+  const parsedV1 = await parseSaveImport(v1.code);
+
+  if (!parsedV2.ok) {
+    fail(`WORDC2 往返解析失败: ${parsedV2.error}`);
+  } else {
+    const d = parsedV2.parsed.data;
+    const okV2 =
+      d.activePackId === 'culture' &&
+      d.theme === 'celadon' &&
+      d.clueMode === 'hidden' &&
+      d.ambientMusic === true &&
+      d.reducedMotion === true &&
+      d.studyItems.includes('huzhou_brush') &&
+      d.scrolls[THEMED_SCROLLS[0].id]?.ratings[1] === 'miao' &&
+      d.achievements['first_clear']?.claimed === true &&
+      d.stats.rushBestScore === 1860 &&
+      d.favorites.includes(mixedPack.entries[0].text);
+    if (!okV2) fail('WORDC2 往返后扩展字段丢失或不一致');
+    else console.log(`  [PASS] WORDC2 压缩往返 (${v2.code.length} 字符): 全部基础与扩展字段无损一致`);
+  }
+
+  if (!parsedV1.ok) {
+    fail(`WORDC1 兼容解析失败: ${parsedV1.error}`);
+  } else {
+    console.log(`  [PASS] WORDC1 兼容往返 (${v1.code.length} 字符): 解析与校验和通过`);
+  }
+}
+
 console.log(`\n总耗时: ${elapsedMs} ms`);
 
 if (hasFailure) {
@@ -460,4 +566,6 @@ if (hasFailure) {
   process.exit(1);
 }
 
-console.log(`\n全部词库、每日一卷与 ${TEST_LEVELS * packs.length} 关无限生成器校验 100% 通过！`);
+console.log(
+  `\n全部 ${packs.length} 词库 (${mixedPack.entries.length} 条)、${TEST_LEVELS * packs.length} 常规关、${scrollTotal} 雅卷关、每日一卷、飞花雅试与存档校验 100% 通过！`
+);

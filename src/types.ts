@@ -2,6 +2,17 @@ export type Direction = 'H' | 'V';
 
 export type FontSizeMode = 'normal' | 'large' | 'xlarge';
 
+export type ThemeId = 'xuan' | 'celadon' | 'night' | 'autumn';
+
+export type ClueMode = 'meaning' | 'hidden';
+
+/** 传统画论三品评级：妙品(零错零提示) / 精品(极少失误) / 雅品(顺利通关) */
+export type LevelRating = 'miao' | 'jing' | 'ya';
+
+export type GameMode = 'pack' | 'daily' | 'scroll' | 'rush';
+
+export type PackTone = 'jade' | 'seal' | 'gold' | 'indigo' | 'plum' | 'bamboo';
+
 export interface WordEntry {
   /** Pure Chinese characters (no punctuation or spaces) */
   text: string;
@@ -11,7 +22,7 @@ export interface WordEntry {
   origin?: string;
   /** Optional thematic tag */
   tag?: string;
-  /** Source pack ID populated when aggregated into mixed/daily packs */
+  /** Source pack ID populated when aggregated into mixed/daily/scroll packs */
   sourcePackId?: string;
 }
 
@@ -25,6 +36,10 @@ export interface WordPack {
   /** Target word counts by difficulty progression */
   minWords: number;
   maxWords: number;
+  /** Visual accent tone for seals & bookmarks */
+  tone?: PackTone;
+  /** Whether this pack aggregates other base packs (e.g. mixed) */
+  isComposite?: boolean;
 }
 
 export interface PlacedWord {
@@ -87,6 +102,33 @@ export interface PackProgressState {
   /** Active level placements: cellKey -> tileId */
   activeLevel: number;
   placements: Record<string, string>;
+  /** Seed of the puzzle matching active placements (prevents stale tile mismatch if generator changes) */
+  puzzleSeed?: number;
+  /** Best rating per completed level */
+  ratings?: Record<number, LevelRating>;
+}
+
+export interface ScrollProgressState {
+  unlockedChapter: number;
+  completedChapters: number[];
+  ratings: Record<number, LevelRating>;
+}
+
+export interface AchievementProgressState {
+  unlockedAt: number;
+  claimed: boolean;
+}
+
+export interface PlayerStats {
+  totalWordsSolved: number;
+  totalMistakes: number;
+  flawlessLevels: number;
+  maxCombo: number;
+  rushBestScore: number;
+  rushBestStreak: number;
+  rushGamesPlayed: number;
+  totalHintsUsed: number;
+  dualIntersections: number;
 }
 
 export interface DailyState {
@@ -94,6 +136,7 @@ export interface DailyState {
   streak: number;
   activeDate: string;
   placements: Record<string, string>;
+  puzzleSeed?: number;
 }
 
 export interface SaveData {
@@ -106,4 +149,16 @@ export interface SaveData {
   daily: DailyState;
   packs: Record<string, PackProgressState>;
   wordbook: Record<string, MasteredRecord>;
+  /* --- Extended mature game progression fields (backward-compatible defaults in normalizeSaveData) --- */
+  theme: ThemeId;
+  clueMode: ClueMode;
+  reducedMotion: boolean;
+  ambientMusic: boolean;
+  unlockedThemes: ThemeId[];
+  studyItems: string[];
+  equippedStudyItems: string[];
+  scrolls: Record<string, ScrollProgressState>;
+  achievements: Record<string, AchievementProgressState>;
+  favorites: string[];
+  stats: PlayerStats;
 }

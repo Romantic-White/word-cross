@@ -1,4 +1,13 @@
-import type { MasteredRecord, PackProgressState, SaveData } from '../types.ts';
+import type {
+  AchievementProgressState,
+  LevelRating,
+  MasteredRecord,
+  PackProgressState,
+  PlayerStats,
+  SaveData,
+  ScrollProgressState,
+  ThemeId,
+} from '../types.ts';
 import { findEntryInPacks } from '../data/registry.ts';
 import {
   computeDailyStreak,
@@ -52,12 +61,21 @@ interface SlimPackV2 {
   c?: number;
   d?: LevelRangeItem[];
   p?: Record<string, string>;
+  s?: number;
+  r?: Record<number, LevelRating>;
 }
 
 interface SlimDailyV2 {
   d?: string[];
   a?: string;
   p?: Record<string, string>;
+  s?: number;
+}
+
+interface SlimScrollV2 {
+  u?: number;
+  d?: number[];
+  r?: Record<number, LevelRating>;
 }
 
 /**
@@ -83,6 +101,17 @@ interface SlimWordCrossV2 {
   dl?: SlimDailyV2;
   pk?: Record<string, SlimPackV2>;
   wb?: SlimWordEntryV2[];
+  th?: ThemeId;
+  cm?: SaveData['clueMode'];
+  rm?: 1;
+  am?: 1;
+  ut?: ThemeId[];
+  si?: string[];
+  es?: string[];
+  sc?: Record<string, SlimScrollV2>;
+  ac?: Record<string, [number, 0 | 1]>;
+  fv?: string[];
+  st?: Partial<PlayerStats>;
 }
 
 const textEncoder = new TextEncoder();
@@ -226,6 +255,9 @@ function slimWordCrossData(save: SaveData, exportedAtMs: number): SlimWordCrossV
   if (Object.keys(normalized.daily.placements).length > 0) {
     dailyOut.p = normalized.daily.placements;
   }
+  if (normalized.daily.puzzleSeed !== undefined) {
+    dailyOut.s = normalized.daily.puzzleSeed;
+  }
   if (Object.keys(dailyOut).length > 0) {
     slim.dl = dailyOut;
   }
@@ -238,6 +270,8 @@ function slimWordCrossData(save: SaveData, exportedAtMs: number): SlimWordCrossV
     if (pk.currentLevel !== 1) pSlim.c = pk.currentLevel;
     if (pk.completedLevels.length > 0) pSlim.d = compressLevelList(pk.completedLevels);
     if (Object.keys(pk.placements).length > 0) pSlim.p = pk.placements;
+    if (pk.puzzleSeed !== undefined && Object.keys(pk.placements).length > 0) pSlim.s = pk.puzzleSeed;
+    if (pk.ratings && Object.keys(pk.ratings).length > 0) pSlim.r = pk.ratings;
     if (Object.keys(pSlim).length > 0) {
       packsOut[packId] = pSlim;
       hasNonDefaultPack = true;
@@ -245,6 +279,62 @@ function slimWordCrossData(save: SaveData, exportedAtMs: number): SlimWordCrossV
   }
   if (hasNonDefaultPack) {
     slim.pk = packsOut;
+  }
+
+  // Extended mature progression fields (omit defaults to keep save code tiny)
+  if (normalized.theme !== 'xuan') slim.th = normalized.theme;
+  if (normalized.clueMode !== 'meaning') slim.cm = normalized.clueMode;
+  if (normalized.reducedMotion) slim.rm = 1;
+  if (normalized.ambientMusic) slim.am = 1;
+  if (normalized.unlockedThemes.length > 2) slim.ut = normalized.unlockedThemes;
+  if (normalized.studyItems.length > 1) slim.si = normalized.studyItems;
+  if (
+    normalized.equippedStudyItems.length !== 1 ||
+    normalized.equippedStudyItems[0] !== 'duan_inkstone'
+  ) {
+    slim.es = normalized.equippedStudyItems;
+  }
+
+  const scEntries = Object.entries(normalized.scrolls);
+  if (scEntries.length > 0) {
+    const scOut: Record<string, SlimScrollV2> = {};
+    for (const [sid, sv] of scEntries) {
+      if (sv.completedChapters.length === 0 && sv.unlockedChapter <= 1) continue;
+      const item: SlimScrollV2 = {};
+      if (sv.unlockedChapter > 1) item.u = sv.unlockedChapter;
+      if (sv.completedChapters.length > 0) item.d = sv.completedChapters;
+      if (Object.keys(sv.ratings).length > 0) item.r = sv.ratings;
+      scOut[sid] = item;
+    }
+    if (Object.keys(scOut).length > 0) slim.sc = scOut;
+  }
+
+  const acEntries = Object.entries(normalized.achievements);
+  if (acEntries.length > 0) {
+    const acOut: Record<string, [number, 0 | 1]> = {};
+    for (const [aid, av] of acEntries) {
+      acOut[aid] = [av.unlockedAt, av.claimed ? 1 : 0];
+    }
+    slim.ac = acOut;
+  }
+
+  if (normalized.favorites.length > 0) {
+    slim.fv = normalized.favorites;
+  }
+
+  const st = normalized.stats;
+  const stSlim: Partial<PlayerStats> = {};
+  if (st.totalWordsSolved > 0) stSlim.totalWordsSolved = st.totalWordsSolved;
+  if (st.totalMistakes > 0) stSlim.totalMistakes = st.totalMistakes;
+  if (st.flawlessLevels > 0) stSlim.flawlessLevels = st.flawlessLevels;
+  if (st.maxCombo > 0) stSlim.maxCombo = st.maxCombo;
+  if (st.rushBestScore > 0) stSlim.rushBestScore = st.rushBestScore;
+  if (st.rushBestStreak > 0) stSlim.rushBestStreak = st.rushBestStreak;
+  if (st.rushGamesPlayed > 0) stSlim.rushGamesPlayed = st.rushGamesPlayed;
+  if (st.totalHintsUsed > 0) stSlim.totalHintsUsed = st.totalHintsUsed;
+  if (st.dualIntersections > 0) stSlim.dualIntersections = st.dualIntersections;
+  if (Object.keys(stSlim).length > 0) {
+    slim.st = stSlim;
   }
 
   // Wordbook: reference built-in pack catalog whenever entry matches verbatim (huge size reduction!)
@@ -320,6 +410,11 @@ function expandWordCrossV2(raw: Record<string, unknown>): {
           po.p && typeof po.p === 'object' && !Array.isArray(po.p)
             ? (po.p as Record<string, string>)
             : {},
+        puzzleSeed: typeof po.s === 'number' ? po.s : undefined,
+        ratings:
+          po.r && typeof po.r === 'object' && !Array.isArray(po.r)
+            ? (po.r as Record<number, LevelRating>)
+            : {},
       };
     }
   }
@@ -367,6 +462,34 @@ function expandWordCrossV2(raw: Record<string, unknown>): {
     }
   }
 
+  const scrolls: Record<string, ScrollProgressState> = {};
+  if (raw.sc && typeof raw.sc === 'object' && !Array.isArray(raw.sc)) {
+    for (const [sid, sRaw] of Object.entries(raw.sc as Record<string, unknown>)) {
+      if (!sRaw || typeof sRaw !== 'object' || Array.isArray(sRaw)) continue;
+      const so = sRaw as Record<string, unknown>;
+      scrolls[sid] = {
+        unlockedChapter: typeof so.u === 'number' ? so.u : 1,
+        completedChapters: Array.isArray(so.d) ? (so.d as number[]) : [],
+        ratings:
+          so.r && typeof so.r === 'object' && !Array.isArray(so.r)
+            ? (so.r as Record<number, LevelRating>)
+            : {},
+      };
+    }
+  }
+
+  const achievements: Record<string, AchievementProgressState> = {};
+  if (raw.ac && typeof raw.ac === 'object' && !Array.isArray(raw.ac)) {
+    for (const [aid, aRaw] of Object.entries(raw.ac as Record<string, unknown>)) {
+      if (Array.isArray(aRaw) && aRaw.length >= 2) {
+        achievements[aid] = {
+          unlockedAt: Number(aRaw[0]) || Date.now(),
+          claimed: Boolean(aRaw[1]),
+        };
+      }
+    }
+  }
+
   const data = normalizeSaveData({
     version: 1,
     activePackId: typeof raw.ap === 'string' ? raw.ap : 'idioms',
@@ -382,9 +505,24 @@ function expandWordCrossV2(raw: Record<string, unknown>): {
         dl?.p && typeof dl.p === 'object' && !Array.isArray(dl.p)
           ? (dl.p as Record<string, string>)
           : {},
+      puzzleSeed: typeof dl?.s === 'number' ? dl.s : undefined,
     },
     packs,
     wordbook,
+    theme: typeof raw.th === 'string' ? (raw.th as ThemeId) : 'xuan',
+    clueMode: raw.cm === 'hidden' ? 'hidden' : 'meaning',
+    reducedMotion: Boolean(raw.rm),
+    ambientMusic: Boolean(raw.am),
+    unlockedThemes: Array.isArray(raw.ut) ? (raw.ut as ThemeId[]) : undefined,
+    studyItems: Array.isArray(raw.si) ? (raw.si as string[]) : undefined,
+    equippedStudyItems: Array.isArray(raw.es) ? (raw.es as string[]) : undefined,
+    scrolls,
+    achievements,
+    favorites: Array.isArray(raw.fv) ? (raw.fv as string[]) : [],
+    stats:
+      raw.st && typeof raw.st === 'object' && !Array.isArray(raw.st)
+        ? (raw.st as PlayerStats)
+        : undefined,
   });
 
   const tNum = Number(raw.t);

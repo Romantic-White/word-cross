@@ -20,6 +20,8 @@ interface PackIndex {
   entries: readonly WordEntry[];
   charMap: Map<string, CharOccurrence[]>;
   hubSortedIndices: number[];
+  avgWordLen: number;
+  hasMultiSources: boolean;
 }
 
 interface TempCell {
@@ -76,60 +78,77 @@ function getPackIndex(pack: WordPack): PackIndex {
   });
   scored.sort((a, b) => b.conn - a.conn);
 
+  const sourceSet = new Set<string>();
+  let totalLen = 0;
+  pack.entries.forEach((entry) => {
+    totalLen += entry.text.length;
+    if (entry.sourcePackId) sourceSet.add(entry.sourcePackId);
+  });
+
   const built: PackIndex = {
     entries: pack.entries,
     charMap,
     hubSortedIndices: scored.map((s) => s.idx),
+    avgWordLen: pack.entries.length > 0 ? totalLen / pack.entries.length : 4,
+    hasMultiSources: sourceSet.size >= 2,
   };
   packIndexCache.set(pack.entries, built);
   return built;
 }
 
-function getLevelParams(pack: WordPack, level: number): {
+function getLevelParams(
+  pack: WordPack,
+  index: PackIndex,
+  level: number
+): {
   targetWords: number;
   maxDim: number;
   blankRatio: number;
 } {
   const lv = Math.max(1, Math.floor(level));
+  const isMilestone = lv >= 10 && lv % 10 === 0;
 
-  if (pack.id === 'poetry' || pack.id === 'proverbs') {
-    let targetWords = 3;
-    if (lv === 1) targetWords = 3;
-    else if (lv <= 3) targetWords = 4;
-    else if (lv <= 8) targetWords = 5;
-    else if (lv <= 20) targetWords = 6;
-    else targetWords = lv % 5 === 0 ? 7 : 6;
-
-    const maxDim = lv <= 2 ? 12 : lv <= 8 ? 13 : 14;
-    const blankRatio = Math.min(0.56, 0.36 + Math.min(lv - 1, 20) * 0.01);
-    return { targetWords, maxDim, blankRatio };
-  }
-
-  if (pack.id === 'mixed') {
+  // Composite / multi-source packs (mixed, themed scrolls, review)
+  if (pack.isComposite || pack.id === 'mixed' || pack.id.startsWith('scroll:')) {
     let targetWords = 3;
     if (lv === 1) targetWords = 3;
     else if (lv <= 3) targetWords = 4;
     else if (lv <= 7) targetWords = 5;
     else if (lv <= 15) targetWords = 6;
     else if (lv <= 30) targetWords = 7;
-    else targetWords = lv % 4 === 0 ? 8 : 7;
+    else targetWords = isMilestone ? 9 : lv % 4 === 0 ? 8 : 7;
 
-    const maxDim = lv <= 3 ? 11 : lv <= 10 ? 12 : 13;
-    const blankRatio = Math.min(0.6, 0.4 + Math.min(lv - 1, 22) * 0.009);
+    targetWords = Math.max(pack.minWords, Math.min(pack.maxWords + (isMilestone ? 1 : 0), targetWords));
+    const maxDim = lv <= 3 ? 11 : lv <= 10 ? 12 : isMilestone ? 14 : 13;
+    const blankRatio = Math.min(0.62, 0.4 + Math.min(lv - 1, 24) * 0.009);
     return { targetWords, maxDim, blankRatio };
   }
 
-  // Default / idioms (4-char dense interlocking)
+  // Long-form packs (average length > 4.4: poetry, proverbs, folklore, history, culture)
+  if (index.avgWordLen > 4.4 || pack.maxWords <= 7) {
+    let targetWords = 3;
+    if (lv === 1) targetWords = 3;
+    else if (lv <= 3) targetWords = 4;
+    else if (lv <= 8) targetWords = 5;
+    else if (lv <= 20) targetWords = 6;
+    else targetWords = isMilestone ? 8 : lv % 5 === 0 ? 7 : 6;
+
+    targetWords = Math.max(pack.minWords, Math.min(pack.maxWords + (isMilestone ? 1 : 0), targetWords));
+    const maxDim = lv <= 2 ? 12 : lv <= 8 ? 13 : 14;
+    const blankRatio = Math.min(0.58, 0.36 + Math.min(lv - 1, 22) * 0.01);
+    return { targetWords, maxDim, blankRatio };
+  }
+
+  // Dense 4-char packs (idioms)
   let targetWords = 3;
   if (lv === 1) targetWords = 3;
-  else if (lv === 2) targetWords = 4;
-  else if (lv === 3) targetWords = 4;
+  else if (lv <= 3) targetWords = 4;
   else if (lv <= 5) targetWords = 5;
   else if (lv <= 8) targetWords = 6;
   else if (lv <= 14) targetWords = 7;
   else if (lv <= 24) targetWords = 8;
   else if (lv <= 40) targetWords = 9;
-  else targetWords = lv % 10 === 0 ? 11 : lv % 3 === 0 ? 10 : 9;
+  else targetWords = isMilestone ? 11 : lv % 3 === 0 ? 10 : 9;
 
   targetWords = Math.max(pack.minWords, Math.min(pack.maxWords + 1, targetWords));
   const maxDim = lv <= 3 ? 9 : lv <= 8 ? 10 : lv <= 20 ? 11 : 12;
@@ -263,7 +282,13 @@ function buildLayoutAttempt(
 
   let totalIntersections = 0;
 
-  // Track mix of 4-char vs 5/7-char for mixed pack
+  // Track mix of source packs & lengths for balanced composite puzzles
+  const sourceCounts = new Map<string, number>();
+  const recordSource = (entry: WordEntry) => {
+    const src = entry.sourcePackId ?? pack.id;
+    sourceCounts.set(src, (sourceCounts.get(src) ?? 0) + 1);
+  };
+  recordSource(startEntry);
   const countByLong = () => placed.filter((w) => w.entry.text.length >= 5).length;
 
   while (placed.length < targetWords) {
@@ -286,8 +311,9 @@ function buildLayoutAttempt(
 
     const longCount = countByLong();
     const shortCount = placed.length - longCount;
-    const preferLong = pack.id === 'mixed' && longCount < Math.ceil(targetWords * 0.38);
-    const preferShort = pack.id === 'mixed' && shortCount < Math.ceil(targetWords * 0.5);
+    const isComposite = index.hasMultiSources;
+    const preferLong = isComposite && longCount < Math.ceil(targetWords * 0.45);
+    const preferShort = isComposite && shortCount < Math.ceil(targetWords * 0.4);
 
     for (const anchor of anchors) {
       const occs = index.charMap.get(anchor.char);
@@ -325,7 +351,20 @@ function buildLayoutAttempt(
           rng.next() * 4.5;
 
         if (preferLong && occ.entry.text.length >= 5) score += 8;
-        if (preferShort && occ.entry.text.length === 4) score += 6;
+        if (preferShort && occ.entry.text.length === 4) score += 5;
+
+        // Encourage category diversity inside mixed / daily / scroll packs
+        if (isComposite) {
+          const src = occ.entry.sourcePackId ?? pack.id;
+          const usedOfSrc = sourceCounts.get(src) ?? 0;
+          if (usedOfSrc === 0) score += 11;
+          else if (usedOfSrc === 1) score += 4;
+          else score -= usedOfSrc * 3.5;
+        }
+
+        // Deterministic anti-repetition bias across consecutive levels
+        const phaseHash = hashString(`${pack.id}:${occ.entry.text}`) % 7;
+        if (phaseHash === level % 7) score += 3.2;
 
         candidates.push({
           entry: occ.entry,
@@ -351,6 +390,7 @@ function buildLayoutAttempt(
     );
     placed.push({ entry: chosen.entry, row: chosen.row, col: chosen.col, dir: chosen.dir });
     usedTexts.add(chosen.entry.text);
+    recordSource(chosen.entry);
     totalIntersections += chosen.intersections;
   }
 
@@ -394,10 +434,8 @@ function finalizePuzzle(
       entry: w.entry,
       packId:
         w.entry.sourcePackId ??
-        (pack.id === 'mixed' || pack.id === 'daily'
-          ? w.entry.origin
-            ? 'poetry'
-            : 'idioms'
+        (pack.id === 'mixed' || pack.id === 'daily' || pack.id.startsWith('scroll:') || pack.id === 'rush'
+          ? 'idioms'
           : pack.id),
       row: w.row - minR,
       col: w.col - minC,
@@ -557,7 +595,7 @@ function finalizePuzzle(
 export function generatePuzzle(pack: WordPack, level: number): GeneratedPuzzle {
   const safeLevel = Math.max(1, Math.floor(level));
   const index = getPackIndex(pack);
-  const { targetWords, maxDim, blankRatio } = getLevelParams(pack, safeLevel);
+  const { targetWords, maxDim, blankRatio } = getLevelParams(pack, index, safeLevel);
 
   // Try deterministic seed sequence until a strictly valid puzzle is produced
   for (let salt = 0; salt < 24; salt++) {
@@ -654,4 +692,61 @@ export function generateDailyPuzzle(mixedPack: WordPack, dateKey: string): Gener
   }
 
   throw new Error(`Failed to generate valid daily puzzle for date=${dateKey}`);
+}
+
+/**
+ * Generates a brisk, fun crossword puzzle for the timed Rush ("飞花雅试") mode.
+ */
+export function generateRushPuzzle(
+  mixedPack: WordPack,
+  round: number,
+  sessionSeed: number
+): GeneratedPuzzle {
+  const index = getPackIndex(mixedPack);
+  const safeRound = Math.max(1, Math.floor(round));
+  const targetWords = safeRound <= 2 ? 4 : safeRound <= 5 ? 5 : 6;
+  const maxDim = safeRound <= 3 ? 11 : 12;
+  const blankRatio = Math.min(0.54, 0.4 + Math.min(safeRound - 1, 8) * 0.016);
+  const virtualLevel = ((sessionSeed + safeRound * 37) % 997) + 1;
+
+  for (let salt = 0; salt < 24; salt++) {
+    const seed = hashString(`word-cross:rush:v1:${sessionSeed}:r${safeRound}:s${salt}`);
+    const rng = new SeededRandom(seed);
+
+    let best: { words: TempWord[]; totalIntersections: number; rows: number; cols: number; score: number } | null =
+      null;
+    const attempts = salt === 0 ? 12 : 8;
+    const activeMaxDim = salt < 8 ? maxDim : maxDim + 2;
+
+    for (let a = 0; a < attempts; a++) {
+      const attempt = buildLayoutAttempt(mixedPack, index, virtualLevel, targetWords, activeMaxDim, rng, a);
+      const totalScore =
+        attempt.words.length * 40 +
+        attempt.totalIntersections * 15 -
+        Math.max(attempt.rows, attempt.cols) * 2.5 -
+        Math.abs(attempt.rows - attempt.cols) * 2;
+      if (!best || totalScore > best.score) {
+        best = { ...attempt, score: totalScore };
+      }
+      if (attempt.words.length >= targetWords && attempt.totalIntersections >= targetWords) {
+        break;
+      }
+    }
+
+    if (!best || best.words.length < 3) continue;
+
+    const puzzle = finalizePuzzle(
+      { ...mixedPack, id: 'rush', isComposite: true },
+      safeRound,
+      seed,
+      best.words,
+      blankRatio,
+      rng
+    );
+    if (validatePuzzle(puzzle).valid) {
+      return puzzle;
+    }
+  }
+
+  throw new Error(`Failed to generate valid rush puzzle for round=${safeRound}`);
 }

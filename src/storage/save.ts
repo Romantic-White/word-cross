@@ -1,16 +1,41 @@
 import type {
+  AchievementProgressState,
+  ClueMode,
   DailyState,
   FontSizeMode,
+  LevelRating,
   MasteredRecord,
   PackProgressState,
+  PlayerStats,
   SaveData,
+  ScrollProgressState,
+  ThemeId,
   WordEntry,
 } from '../types.ts';
-import { computeDailyStreak, getTodayDateKey, INITIAL_HINTS } from '../sim/progression.ts';
+import {
+  computeDailyStreak,
+  getTodayDateKey,
+  INITIAL_HINTS,
+  pickBetterRating,
+} from '../sim/progression.ts';
 
 export const STORAGE_KEY = 'word-cross:save:v1';
 
-const VALID_PACK_IDS = new Set(['idioms', 'poetry', 'proverbs', 'mixed']);
+const KNOWN_PACK_IDS = [
+  'idioms',
+  'poetry',
+  'proverbs',
+  'folklore',
+  'history',
+  'culture',
+  'mixed',
+] as const;
+
+const VALID_PACK_ID_SET = new Set<string>(KNOWN_PACK_IDS);
+const VALID_THEMES = new Set<ThemeId>(['xuan', 'celadon', 'night', 'autumn']);
+const VALID_RATINGS = new Set<LevelRating>(['miao', 'jing', 'ya']);
+const DEFAULT_UNLOCKED_THEMES: ThemeId[] = ['xuan', 'night'];
+const DEFAULT_STUDY_ITEMS: string[] = ['duan_inkstone'];
 
 function createDefaultPackState(): PackProgressState {
   return {
@@ -19,6 +44,7 @@ function createDefaultPackState(): PackProgressState {
     completedLevels: [],
     activeLevel: 1,
     placements: {},
+    ratings: {},
   };
 }
 
@@ -31,7 +57,25 @@ function createDefaultDailyState(): DailyState {
   };
 }
 
+export function createDefaultStats(): PlayerStats {
+  return {
+    totalWordsSolved: 0,
+    totalMistakes: 0,
+    flawlessLevels: 0,
+    maxCombo: 0,
+    rushBestScore: 0,
+    rushBestStreak: 0,
+    rushGamesPlayed: 0,
+    totalHintsUsed: 0,
+    dualIntersections: 0,
+  };
+}
+
 export function createDefaultSave(): SaveData {
+  const packs: Record<string, PackProgressState> = {};
+  for (const id of KNOWN_PACK_IDS) {
+    packs[id] = createDefaultPackState();
+  }
   return {
     version: 1,
     activePackId: 'idioms',
@@ -40,13 +84,19 @@ export function createDefaultSave(): SaveData {
     hints: INITIAL_HINTS,
     coins: 0,
     daily: createDefaultDailyState(),
-    packs: {
-      idioms: createDefaultPackState(),
-      poetry: createDefaultPackState(),
-      proverbs: createDefaultPackState(),
-      mixed: createDefaultPackState(),
-    },
+    packs,
     wordbook: {},
+    theme: 'xuan',
+    clueMode: 'meaning',
+    reducedMotion: false,
+    ambientMusic: false,
+    unlockedThemes: [...DEFAULT_UNLOCKED_THEMES],
+    studyItems: [...DEFAULT_STUDY_ITEMS],
+    equippedStudyItems: [...DEFAULT_STUDY_ITEMS],
+    scrolls: {},
+    achievements: {},
+    favorites: [],
+    stats: createDefaultStats(),
   };
 }
 
@@ -59,6 +109,23 @@ function sanitizePlacements(raw: unknown): Record<string, string> {
     }
   }
   return out;
+}
+
+function sanitizeRatings(raw: unknown): Record<number, LevelRating> {
+  const out: Record<number, LevelRating> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const lv = Math.floor(Number(k));
+    if (Number.isFinite(lv) && lv >= 1 && typeof v === 'string' && VALID_RATINGS.has(v as LevelRating)) {
+      out[lv] = v as LevelRating;
+    }
+  }
+  return out;
+}
+
+function nonNegInt(val: unknown, fallback = 0): number {
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
 }
 
 /**
@@ -97,14 +164,20 @@ export function normalizeSaveData(raw: unknown): SaveData {
       const currentLevel = Math.min(rawCurrent, unlockedLevel);
       const rawActive = Math.max(1, Math.floor(Number(v.activeLevel) || 1));
       const placements = rawActive === currentLevel ? sanitizePlacements(v.placements) : {};
+      const ratings = sanitizeRatings(v.ratings);
+      const seedVal =
+        typeof v.puzzleSeed === 'number' && Number.isFinite(v.puzzleSeed) ? v.puzzleSeed : undefined;
 
-      packs[k] = {
+      const state: PackProgressState = {
         currentLevel,
         unlockedLevel,
         completedLevels,
         activeLevel: currentLevel,
         placements,
+        ratings,
       };
+      if (seedVal !== undefined) state.puzzleSeed = seedVal;
+      packs[k] = state;
     }
   }
 
@@ -124,11 +197,15 @@ export function normalizeSaveData(raw: unknown): SaveData {
         ).sort()
       : [];
   const activeDate =
-    rawDaily && typeof rawDaily.activeDate === 'string' && rawDaily.activeDate === todayKey
+    rawDaily && typeof rawDaily.activeDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawDaily.activeDate)
       ? rawDaily.activeDate
       : '';
   const dailyPlacements =
-    activeDate === todayKey && rawDaily ? sanitizePlacements(rawDaily.placements) : {};
+    activeDate && rawDaily ? sanitizePlacements(rawDaily.placements) : {};
+  const dailySeed =
+    rawDaily && typeof rawDaily.puzzleSeed === 'number' && Number.isFinite(rawDaily.puzzleSeed)
+      ? rawDaily.puzzleSeed
+      : undefined;
 
   const daily: DailyState = {
     completedDates,
@@ -136,6 +213,7 @@ export function normalizeSaveData(raw: unknown): SaveData {
     activeDate,
     placements: dailyPlacements,
   };
+  if (dailySeed !== undefined) daily.puzzleSeed = dailySeed;
 
   const wordbook: Record<string, MasteredRecord> = {};
   if (parsed.wordbook && typeof parsed.wordbook === 'object' && !Array.isArray(parsed.wordbook)) {
@@ -159,19 +237,103 @@ export function normalizeSaveData(raw: unknown): SaveData {
     }
   }
 
-  const hints =
-    typeof parsed.hints === 'number' && Number.isFinite(parsed.hints) && parsed.hints >= 0
-      ? Math.floor(parsed.hints)
-      : INITIAL_HINTS;
-  const coins =
-    typeof parsed.coins === 'number' && Number.isFinite(parsed.coins) && parsed.coins >= 0
-      ? Math.floor(parsed.coins)
-      : 0;
+  const hints = nonNegInt(parsed.hints, INITIAL_HINTS);
+  const coins = nonNegInt(parsed.coins, 0);
 
   const activePackId =
-    typeof parsed.activePackId === 'string' && VALID_PACK_IDS.has(parsed.activePackId)
+    typeof parsed.activePackId === 'string' && VALID_PACK_ID_SET.has(parsed.activePackId)
       ? parsed.activePackId
       : defaults.activePackId;
+
+  const unlockedThemeSet = new Set<ThemeId>(DEFAULT_UNLOCKED_THEMES);
+  if (Array.isArray(parsed.unlockedThemes)) {
+    for (const t of parsed.unlockedThemes) {
+      if (typeof t === 'string' && VALID_THEMES.has(t as ThemeId)) {
+        unlockedThemeSet.add(t as ThemeId);
+      }
+    }
+  }
+  const unlockedThemes = Array.from(unlockedThemeSet);
+
+  const rawTheme =
+    typeof parsed.theme === 'string' && VALID_THEMES.has(parsed.theme as ThemeId)
+      ? (parsed.theme as ThemeId)
+      : 'xuan';
+  const theme: ThemeId = unlockedThemeSet.has(rawTheme) ? rawTheme : 'xuan';
+
+  const clueMode: ClueMode =
+    parsed.clueMode === 'hidden' || parsed.clueMode === 'meaning' ? parsed.clueMode : 'meaning';
+
+  const studyItemSet = new Set<string>(DEFAULT_STUDY_ITEMS);
+  if (Array.isArray(parsed.studyItems)) {
+    for (const id of parsed.studyItems) {
+      if (typeof id === 'string' && id.trim().length > 0) {
+        studyItemSet.add(id.trim());
+      }
+    }
+  }
+  const studyItems = Array.from(studyItemSet);
+
+  const equippedRaw = Array.isArray(parsed.equippedStudyItems)
+    ? parsed.equippedStudyItems.filter((id): id is string => typeof id === 'string' && studyItemSet.has(id))
+    : [];
+  const equippedStudyItems =
+    equippedRaw.length > 0 ? Array.from(new Set(equippedRaw)).slice(0, 3) : [...DEFAULT_STUDY_ITEMS];
+
+  const scrolls: Record<string, ScrollProgressState> = {};
+  if (parsed.scrolls && typeof parsed.scrolls === 'object' && !Array.isArray(parsed.scrolls)) {
+    for (const [sid, sv] of Object.entries(parsed.scrolls)) {
+      if (!sv || typeof sv !== 'object' || Array.isArray(sv)) continue;
+      const completedChapters = Array.isArray(sv.completedChapters)
+        ? Array.from(
+            new Set(
+              sv.completedChapters
+                .map((n) => Math.floor(Number(n)))
+                .filter((n) => Number.isFinite(n) && n >= 1 && n <= 20)
+            )
+          ).sort((a, b) => a - b)
+        : [];
+      const maxChap = completedChapters.length > 0 ? completedChapters[completedChapters.length - 1] : 0;
+      const unlockedChapter = Math.max(1, Math.min(5, Math.max(maxChap + 1, nonNegInt(sv.unlockedChapter, 1))));
+      scrolls[sid] = {
+        unlockedChapter,
+        completedChapters,
+        ratings: sanitizeRatings(sv.ratings),
+      };
+    }
+  }
+
+  const achievements: Record<string, AchievementProgressState> = {};
+  if (parsed.achievements && typeof parsed.achievements === 'object' && !Array.isArray(parsed.achievements)) {
+    for (const [aid, av] of Object.entries(parsed.achievements)) {
+      if (!av || typeof av !== 'object' || Array.isArray(av)) continue;
+      achievements[aid] = {
+        unlockedAt: nonNegInt(av.unlockedAt, Date.now()),
+        claimed: Boolean(av.claimed),
+      };
+    }
+  }
+
+  const favorites = Array.isArray(parsed.favorites)
+    ? Array.from(new Set(parsed.favorites.filter((s): s is string => typeof s === 'string' && s.length > 0)))
+    : [];
+
+  const rawStats: Partial<PlayerStats> =
+    parsed.stats && typeof parsed.stats === 'object' && !Array.isArray(parsed.stats)
+      ? parsed.stats
+      : {};
+  const wbCount = Object.keys(wordbook).length;
+  const stats: PlayerStats = {
+    totalWordsSolved: Math.max(nonNegInt(rawStats.totalWordsSolved, 0), wbCount),
+    totalMistakes: nonNegInt(rawStats.totalMistakes, 0),
+    flawlessLevels: nonNegInt(rawStats.flawlessLevels, 0),
+    maxCombo: nonNegInt(rawStats.maxCombo, 0),
+    rushBestScore: nonNegInt(rawStats.rushBestScore, 0),
+    rushBestStreak: nonNegInt(rawStats.rushBestStreak, 0),
+    rushGamesPlayed: nonNegInt(rawStats.rushGamesPlayed, 0),
+    totalHintsUsed: nonNegInt(rawStats.totalHintsUsed, 0),
+    dualIntersections: nonNegInt(rawStats.dualIntersections, 0),
+  };
 
   return {
     version: 1,
@@ -183,6 +345,17 @@ export function normalizeSaveData(raw: unknown): SaveData {
     daily,
     packs,
     wordbook,
+    theme,
+    clueMode,
+    reducedMotion: Boolean(parsed.reducedMotion),
+    ambientMusic: Boolean(parsed.ambientMusic),
+    unlockedThemes,
+    studyItems,
+    equippedStudyItems,
+    scrolls,
+    achievements,
+    favorites,
+    stats,
   };
 }
 
@@ -211,7 +384,39 @@ export function getPackProgress(save: SaveData, packId: string): PackProgressSta
   return save.packs[packId];
 }
 
+export function getScrollProgress(save: SaveData, scrollId: string): ScrollProgressState {
+  if (!save.scrolls[scrollId]) {
+    save.scrolls[scrollId] = {
+      unlockedChapter: 1,
+      completedChapters: [],
+      ratings: {},
+    };
+  }
+  return save.scrolls[scrollId];
+}
+
+export function recordScrollChapterComplete(
+  save: SaveData,
+  scrollId: string,
+  chapter: number,
+  maxChapters: number,
+  rating: LevelRating
+): { firstClear: boolean; scrollJustFinished: boolean } {
+  const st = getScrollProgress(save, scrollId);
+  const wasFinished = st.completedChapters.length >= maxChapters;
+  const firstClear = !st.completedChapters.includes(chapter);
+  if (firstClear) {
+    st.completedChapters.push(chapter);
+    st.completedChapters.sort((a, b) => a - b);
+  }
+  st.unlockedChapter = Math.min(maxChapters, Math.max(st.unlockedChapter, chapter + 1));
+  st.ratings[chapter] = pickBetterRating(st.ratings[chapter], rating);
+  const scrollJustFinished = !wasFinished && st.completedChapters.length >= maxChapters;
+  return { firstClear, scrollJustFinished };
+}
+
 export function recordMasteredWord(save: SaveData, entry: WordEntry, packId: string): boolean {
+  save.stats.totalWordsSolved += 1;
   const existing = save.wordbook[entry.text];
   if (existing) {
     existing.count += 1;
@@ -227,5 +432,38 @@ export function recordMasteredWord(save: SaveData, entry: WordEntry, packId: str
     masteredAt: Date.now(),
     count: 1,
   };
+  return true;
+}
+
+export function toggleFavoriteWord(save: SaveData, text: string): boolean {
+  const idx = save.favorites.indexOf(text);
+  if (idx >= 0) {
+    save.favorites.splice(idx, 1);
+    return false;
+  }
+  save.favorites.push(text);
+  return true;
+}
+
+export function unlockStudyItemInSave(save: SaveData, itemId: string): boolean {
+  if (save.studyItems.includes(itemId)) return false;
+  save.studyItems.push(itemId);
+  if (save.equippedStudyItems.length < 3 && !save.equippedStudyItems.includes(itemId)) {
+    save.equippedStudyItems.push(itemId);
+  }
+  return true;
+}
+
+export function toggleEquipStudyItem(save: SaveData, itemId: string): boolean {
+  if (!save.studyItems.includes(itemId)) return false;
+  const idx = save.equippedStudyItems.indexOf(itemId);
+  if (idx >= 0) {
+    save.equippedStudyItems.splice(idx, 1);
+    return false;
+  }
+  if (save.equippedStudyItems.length >= 3) {
+    save.equippedStudyItems.shift();
+  }
+  save.equippedStudyItems.push(itemId);
   return true;
 }

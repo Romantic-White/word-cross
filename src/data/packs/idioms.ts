@@ -20,4 +20,5 @@ export const IDIOMS_PACK: WordPack = {
   entries: IDIOMS_ENTRIES,
   minWords: 3,
   maxWords: 10,
+  tone: 'jade',
 };

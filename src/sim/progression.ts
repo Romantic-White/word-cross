@@ -1,4 +1,4 @@
-import type { SaveData } from '../types.ts';
+import type { LevelRating, SaveData } from '../types.ts';
 
 export interface RankTier {
   index: number;
@@ -33,7 +33,9 @@ export const RANK_TIERS: readonly RankTier[] = [
 /** 良性提示锦囊与墨韵币经济参数 */
 export const INITIAL_HINTS = 5;
 export const COINS_PER_LEVEL = 15;
-export const COINS_PER_DAILY = 20;
+export const COINS_PER_MILESTONE_BONUS = 10;
+export const COINS_PER_DAILY = 25;
+export const COINS_PER_SCROLL_CHAPTER = 18;
 export const COINS_PER_HINT = 30;
 export const DAILY_BONUS_HINTS = 2;
 export const RANK_UP_BONUS_HINTS = 1;
@@ -42,12 +44,99 @@ export const REVEAL_WORD_COST = 2;
 export const PASSIVE_REFILL_MS = 90_000;
 export const PASSIVE_REFILL_CAP = 2;
 
+/** 飞花雅试（限时连击挑战）参数 */
+export const RUSH_INITIAL_SECONDS = 90;
+export const RUSH_WORD_BONUS_SECONDS = 8;
+export const RUSH_LEVEL_BONUS_SECONDS = 24;
+export const RUSH_MISTAKE_PENALTY_SECONDS = 3;
+
+export const RATING_META: Record<
+  LevelRating,
+  { label: string; seal: string; desc: string; rank: number }
+> = {
+  miao: { label: '妙品', seal: '妙', desc: '零失误、零提示，一气呵成', rank: 3 },
+  jing: { label: '精品', seal: '精', desc: '运笔娴熟，偶有斟酌', rank: 2 },
+  ya: { label: '雅品', seal: '雅', desc: '温润通达，圆满完卷', rank: 1 },
+};
+
+export function computeLevelRating(mistakes: number, hintsUsed: number): LevelRating {
+  if (mistakes === 0 && hintsUsed === 0) return 'miao';
+  if (mistakes <= 2 && hintsUsed <= 1) return 'jing';
+  return 'ya';
+}
+
+export function pickBetterRating(a: LevelRating | undefined, b: LevelRating): LevelRating {
+  if (!a) return b;
+  return RATING_META[b].rank > RATING_META[a].rank ? b : a;
+}
+
+export function getComboTitle(combo: number): string | null {
+  if (combo >= 16) return '鬼斧神工';
+  if (combo >= 12) return '锦心绣口';
+  if (combo >= 8) return '笔走龙蛇';
+  if (combo >= 5) return '妙语连珠';
+  if (combo >= 3) return '笔下生花';
+  return null;
+}
+
+export function isMilestoneLevel(level: number): boolean {
+  return level >= 10 && level % 10 === 0;
+}
+
+/**
+ * 为解题态生成「读义猜词」脱敏谜面：
+ * 将释义中恰好直接暴露的未填入谜底汉字掩码为「□」，保留语境与已揭示汉字，
+ * 既让玩家凭义理推理，又避免直接泄题。
+ */
+export function buildMaskedMeaning(
+  entryText: string,
+  meaning: string,
+  revealedChars: ReadonlySet<string>
+): string {
+  const hiddenChars = new Set<string>();
+  for (const ch of entryText) {
+    if (!revealedChars.has(ch)) {
+      hiddenChars.add(ch);
+    }
+  }
+  if (hiddenChars.size === 0) return meaning;
+
+  let out = '';
+  for (const ch of meaning) {
+    out += hiddenChars.has(ch) ? '□' : ch;
+  }
+  return out;
+}
+
 export function getTotalClearedCount(save: SaveData): number {
   let count = 0;
   for (const packState of Object.values(save.packs)) {
     count += packState.completedLevels.length;
   }
   count += save.daily.completedDates.length;
+  if (save.scrolls) {
+    for (const scrollState of Object.values(save.scrolls)) {
+      count += scrollState.completedChapters.length;
+    }
+  }
+  return count;
+}
+
+export function getTotalScrollChaptersCleared(save: SaveData): number {
+  if (!save.scrolls) return 0;
+  let count = 0;
+  for (const st of Object.values(save.scrolls)) {
+    count += st.completedChapters.length;
+  }
+  return count;
+}
+
+export function getCompletedScrollsCount(save: SaveData, chaptersPerScroll = 5): number {
+  if (!save.scrolls) return 0;
+  let count = 0;
+  for (const st of Object.values(save.scrolls)) {
+    if (st.completedChapters.length >= chaptersPerScroll) count++;
+  }
   return count;
 }
 
@@ -78,10 +167,32 @@ export function formatShortDate(dateKey: string): string {
   return `${Number(parts[1])}月${Number(parts[2])}日`;
 }
 
-function getPrevDateKey(dateKey: string): string {
+export function getPrevDateKey(dateKey: string): string {
   const [y, m, d] = dateKey.split('-').map(Number);
   const dt = new Date(y, (m || 1) - 1, (d || 1) - 1);
   return getTodayDateKey(dt);
+}
+
+/** 获取指定年月（1-12）日历格子列表，用于每日一卷月历签录 */
+export function getMonthCalendarCells(
+  year: number,
+  month1Based: number
+): Array<{ dateKey: string | null; day: number | null }> {
+  const firstDay = new Date(year, month1Based - 1, 1);
+  const startWeekday = firstDay.getDay(); // 0=Sun..6=Sat
+  const daysInMonth = new Date(year, month1Based, 0).getDate();
+  const cells: Array<{ dateKey: string | null; day: number | null }> = [];
+  for (let i = 0; i < startWeekday; i++) {
+    cells.push({ dateKey: null, day: null });
+  }
+  const mm = String(month1Based).padStart(2, '0');
+  for (let d = 1; d <= daysInMonth; d++) {
+    cells.push({
+      dateKey: `${year}-${mm}-${String(d).padStart(2, '0')}`,
+      day: d,
+    });
+  }
+  return cells;
 }
 
 /** 计算截至今日（或昨日）的连续完成每日一卷天数 */

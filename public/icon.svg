@@ -1,42 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="wc-paper" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#FAF4E8" />
-      <stop offset="100%" stop-color="#EDE2CE" />
-    </linearGradient>
-    <linearGradient id="wc-seal" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#C44432" />
-      <stop offset="100%" stop-color="#9E2D1E" />
-    </linearGradient>
-    <linearGradient id="wc-jade" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#328765" />
-      <stop offset="100%" stop-color="#226348" />
+    <linearGradient id="sealBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#c34230"/>
+      <stop offset="100%" stop-color="#962a1d"/>
     </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="112" fill="url(#wc-paper)" />
-  <rect x="26" y="26" width="460" height="460" rx="90" fill="none" stroke="#C8B596" stroke-width="8" />
-  <rect x="44" y="44" width="424" height="424" rx="74" fill="none" stroke="#B83B2A" stroke-width="4" opacity="0.48" />
-
-  <!-- 2x2 Ink Calligraphy Grid (Mi-zi-ge) -->
-  <!-- Top-Left: Vermilion Seal Tile -->
-  <rect x="78" y="78" width="166" height="166" rx="28" fill="url(#wc-seal)" />
-  <rect x="92" y="92" width="138" height="138" rx="18" fill="none" stroke="#FAF4E8" stroke-width="5" opacity="0.72" />
-  <!-- Stylized Seal Brush Glyph -->
-  <path d="M126 126h70M161 112v94M130 162h62M124 202h74" stroke="#FAF4E8" stroke-width="14" stroke-linecap="round" />
-
-  <!-- Top-Right: Xuan Paper Mi-zi-ge Tile -->
-  <rect x="268" y="78" width="166" height="166" rx="28" fill="#FFFDF8" stroke="#C9B79B" stroke-width="6" />
-  <path d="M351 94v134M284 161h134" stroke="#E4D4BA" stroke-width="3" stroke-dasharray="9 9" />
-  <path d="M312 132h78M351 116v86M314 196h74" stroke="#241E18" stroke-width="14" stroke-linecap="round" />
-
-  <!-- Bottom-Left: Xuan Paper Mi-zi-ge Tile -->
-  <rect x="78" y="268" width="166" height="166" rx="28" fill="#FFFDF8" stroke="#C9B79B" stroke-width="6" />
-  <path d="M161 284v134M94 351h134" stroke="#E4D4BA" stroke-width="3" stroke-dasharray="9 9" />
-  <path d="M124 316h74M124 351h74M161 316v74" stroke="#241E18" stroke-width="14" stroke-linecap="round" />
-
-  <!-- Bottom-Right: Jade Ink Accent Tile -->
-  <rect x="268" y="268" width="166" height="166" rx="28" fill="url(#wc-jade)" />
-  <rect x="282" y="282" width="138" height="138" rx="18" fill="none" stroke="#EAF6F0" stroke-width="5" opacity="0.65" />
-  <polygon points="351,310 392,351 351,392 310,351" fill="#F6D98E" />
-  <circle cx="351" cy="351" r="14" fill="#2A7858" />
+  <rect x="6" y="6" width="116" height="116" rx="22" fill="url(#sealBg)"/>
+  <rect x="14" y="14" width="100" height="100" rx="15" fill="none" stroke="#faf2e4" stroke-width="3" stroke-opacity="0.72"/>
+  <rect x="20" y="20" width="88" height="88" rx="10" fill="none" stroke="#faf2e4" stroke-width="1.2" stroke-opacity="0.38"/>
+  <text
+    x="64"
+    y="85"
+    text-anchor="middle"
+    font-family="'STKaiti','KaiTi','Songti SC','Noto Serif SC',serif"
+    font-size="68"
+    font-weight="700"
+    fill="#faf2e4"
+  >墨</text>
 </svg>
